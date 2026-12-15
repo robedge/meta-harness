@@ -513,12 +513,19 @@ async def _take_in(
 FOUND_BY_MUXXY = "Muxxy chose this repo for the issue."
 
 
+def _candidates(goal: dict) -> list[str]:
+    """The repos an issue of the goal may be placed in: the goal's own first, then the rest of the repo registry."""
+    mine = [str(name) for name in goal.get("repos") or []]
+    have = {name.lower() for name in mine}
+    return mine + [name for name in repos.registry() if name.lower() not in have]
+
+
 def _finds_repo(goal: dict, issue: Issue) -> bool:
-    """Whether the goal has Muxxy choose the repo of this issue when it names none: a Jira goal's setting, for a
-    goal with more than one repo to choose among."""
-    if not issue.ref.startswith(f"{jira.SCHEME}:") or len(goal.get("repos") or []) < 2:
+    """Whether the goal has Muxxy choose the repo of this issue when it names none: a Jira goal's setting, with
+    more than one repo to choose among."""
+    if not issue.ref.startswith(f"{jira.SCHEME}:") or not jira.finds_repo(goal.get("tracker_settings") or {}):
         return False
-    return jira.finds_repo(goal.get("tracker_settings") or {})
+    return len(_candidates(goal)) > 1
 
 
 def _asks(goal: dict, issue: Issue, existing: dict | None) -> bool:
@@ -527,21 +534,41 @@ def _asks(goal: dict, issue: Issue, existing: dict | None) -> bool:
     return _finds_repo(goal, issue) and (existing or {}).get("held_kind") != store.NO_REPO
 
 
+def _join(goal_id: str, repo: str) -> tuple[dict, dict]:
+    """Add a repo to the goal's repos, as the label watch does for a repo it places an issue in."""
+    with db.session(autocommit=True) as conn, conn.transaction():
+        now = store.get(conn, goal_id)
+        if repo.lower() in {name.lower() for name in now["repos"]}:
+            return now, {}
+        return store.update(conn, goal_id, repos=[*now["repos"], repo])
+
+
 async def find_repo(
-    goal: dict, issue: Issue, existing: dict | None, title: str | None = None, labels: list[str] | None = None
+    goal: dict,
+    issue: Issue,
+    existing: dict | None,
+    events: Events,
+    title: str | None = None,
+    labels: list[str] | None = None,
 ) -> str | None:
-    """The repo Muxxy chooses, among the goal's, for an issue that names none, kept on the issue's link with why.
-    None when the goal does not ask for that, the issue was asked about before, or no repo of the goal fits. The
-    sweep and the planner's read of a goal's issues both call it, so a plan is written with the repo in place.
+    """The repo Muxxy chooses for an issue that names none, kept on the issue's link with why. It chooses among
+    the goal's repos, weighed first, and the rest of the repo registry: one outside the goal joins the goal, in
+    `goal` too, so the goal starts in the repos its person picked and gains the others its issues need. None when
+    the goal does not ask for that, the issue was asked about before, or no repo fits. The sweep and the planner's
+    read of a goal's issues both call it, so a plan is written with the repo in place.
 
     Raises:
         planning.PlanError: The model could not be asked.
     """
     if issue.repo or not _asks(goal, issue, existing):
         return None
-    found = await repo_pick.place(goal, issue, [{"name": name} for name in goal["repos"]])
+    found = await repo_pick.place(goal, issue, [{"name": name} for name in _candidates(goal)])
     if found is None:
         return None
+    if found[0].lower() not in {name.lower() for name in goal["repos"]}:
+        saved, changed = await asyncio.to_thread(_join, goal["id"], found[0])
+        goal_moves.record_change(events, saved, changed, "planner")
+        goal["repos"] = list(saved["repos"])
     if not existing:
         await asyncio.to_thread(
             _save,
@@ -655,7 +682,7 @@ async def _take_in_one(
     # A goal may have Muxxy choose, among its repos, the repo of an issue that names none (find_repo).
     if not issue.repo and _asks(goal, issue, existing):
         try:
-            placed = await find_repo(goal, issue, existing, title, labels)
+            placed = await find_repo(goal, issue, existing, events, title, labels)
         except planning.PlanError as err:
             # Not held: the next sweep asks again.
             result.errors.append(str(err))
@@ -665,11 +692,11 @@ async def _take_in_one(
             # None of the goal's repos fits it. Held as an issue a plan found in none of them is (issue_repo.py):
             # every repo of the goal is ruled out for it, so its reason stands and it is not asked about again.
             reason = (
-                f"Muxxy found none of the goal's repos ({', '.join(goal['repos'])}) fits it: add a line "
-                "`Repo: <owner/name>` to its description, or the label `repo:<name>`"
+                "Muxxy found no repository that fits it, among the goal's and the others listed under Repos: add a "
+                "line `Repo: <owner/name>` to its description, or the label `repo:<name>`"
             )
             await asyncio.to_thread(
-                _hold_for_repo, goal["id"], issue.ref, goal_repos.item_repo(goal["repos"]), reason, goal["repos"]
+                _hold_for_repo, goal["id"], issue.ref, goal_repos.item_repo(goal["repos"]), reason, _candidates(goal)
             )
             result.held.append(issue.ref)
             return

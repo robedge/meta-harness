@@ -272,11 +272,12 @@ def configured_site() -> Site:
     )
 
 
-def repo_for(repos: tuple[str, ...], body: str, labels: list[str]) -> str:
+def repo_for(repos: tuple[str, ...], body: str, labels: list[str], finds: bool = False) -> str:
     """Which of the goal's repos the issue's work is done in: the one its text names (`repo_named`), or the one
     repo of a goal that has one when the text names no repo. "" when the text names none of the goal's repos, so
-    the sweep holds the issue: work never runs in a repo the issue did not ask for."""
-    if len(repos) == 1 and not repos_named(body, labels):
+    the sweep holds the issue: work never runs in a repo the issue did not ask for. finds: the goal has Muxxy
+    find its issues' repos (`finds_repo`), so its one repo is where it starts and no issue's default."""
+    if len(repos) == 1 and not finds and not repos_named(body, labels):
         return goal_repos.item_repo(repos)
     return repo_named(repos, body, labels)
 
@@ -712,7 +713,7 @@ class JiraTracker:
         return Issue(
             ref=ref_for(data["key"]),
             # Empty with no goal to say, or when the issue names none of the goal's repos (repo_for).
-            repo=repo_for(self.source.repos, body, labels) if self.source else "",
+            repo=repo_for(self.source.repos, body, labels, finds_repo(self.source.settings)) if self.source else "",
             number=int(data["key"].rsplit("-", 1)[1]),
             title=fields.get("summary") or "",
             body=body,
@@ -1423,8 +1424,9 @@ def takes_assigned(settings: dict[str, Any]) -> bool:
 
 
 def finds_repo(settings: dict[str, Any]) -> bool:
-    """Whether a goal with these settings has Muxxy choose, among the goal's repos, the repo of an issue that
-    names none (planner/sweep.py), where it would otherwise wait for a person to name one."""
+    """Whether a goal with these settings has Muxxy choose the repo of an issue that names none
+    (planner/sweep.py), where it would otherwise wait for a person to name one. It chooses among the goal's repos
+    and the others in the repo registry, and a repo it chooses joins the goal."""
     return settings.get(FIND_REPO) == "yes"
 
 
@@ -1540,8 +1542,9 @@ SPEC = Supported(
             FIND_REPO,
             "Let Muxxy find each issue's repository",
             kind="switch",
-            help="For an issue that names no repository, Muxxy reads it and chooses one of the goal's repositories, "
-            "and the goal's page says why. Off: such an issue waits until you name its repository.",
+            help="For an issue that names no repository, Muxxy reads it and chooses where its work is done. It "
+            "starts with the repositories you picked. It may choose another one listed under Repos, which then "
+            "joins the goal. The goal's page says why. Off: such an issue waits until you name its repository.",
         ),
         assignee_setting("the people the goal's project's issues can be assigned to"),
         Setting(

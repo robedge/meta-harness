@@ -616,7 +616,7 @@ def create_app(
                 # A goal may have Muxxy find the repo of an issue that names none: the plan is then written with
                 # it in place. A failed ask leaves the issue as it is, for the sweep to ask again.
                 try:
-                    if repo := await find_repo(goal, issue, link):
+                    if repo := await find_repo(goal, issue, link, events):
                         found[link["ref"]] = dataclasses.replace(issue, repo=repo)
                 except planning.PlanError as err:
                     log.warning("could not find the repo of %s: %s", issue.ref, err, extra={"problem": "outside"})

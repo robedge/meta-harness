@@ -541,7 +541,8 @@ def test_a_goal_that_has_muxxy_find_repos_places_an_unnamed_jira_issue_and_says_
 
     swept = client.post(f"/v1/goals/{goal['id']}/sweep", headers=OPERATOR).json()
 
-    assert asked and asked[0] == (ref, [REPO, other]), "it chooses among the goal's own repos"
+    assert asked and asked[0][0] == ref
+    assert asked[0][1][:2] == [REPO, other], "the goal's own repos are offered first, then the registry's others"
     assert ref not in swept["held"]
     [card] = client.get(f"/v1/goals/{goal['id']}/issues", headers=OPERATOR).json()["issues"]
     assert (card["repo"], card["held_reason"]) == (other, None)
@@ -577,8 +578,33 @@ def test_an_issue_muxxy_finds_no_repo_for_is_held_and_never_asked_about_again(wo
 
     assert swept["held"] == [ref] and asked.count(ref) == 1
     [card] = client.get(f"/v1/goals/{goal['id']}/issues", headers=OPERATOR).json()["issues"]
-    assert card["held_reason"].startswith(f"Muxxy found none of the goal's repos ({REPO}, {other}) fits it")
+    assert card["held_reason"].startswith("Muxxy found no repository that fits it")
     assert not [t for t in tasks.tasks.values() if t["goal_id"] == goal["id"]]
+
+
+def test_a_goal_starts_in_one_repo_and_gains_the_repo_an_issue_needs(world, monkeypatch):
+    """With the setting on, the goal's one repo is where it starts, not every issue's default: an issue whose
+    work is in another registered repo goes there, and that repo joins the goal."""
+    from meta_harness.planner import repo_pick, repos as repo_registry
+
+    client, _, jira, tasks, _ = world
+    other = next(name for name in repo_registry.registry() if name != REPO)
+
+    async def place(goal, issue, repos):
+        assert [r["name"] for r in repos][0] == REPO and other in [r["name"] for r in repos]
+        return other, "Its work is in the other repo."
+
+    monkeypatch.setattr(repo_pick, "place", place)
+    goal = _goal(client, start=True, tracker_settings={"project": "VL", "find_repo": "yes"})
+    ref = jira.add_key(f"VL-{1_000_000 + uuid.uuid4().int % 10**12}", [goal["label"]])
+    jira.issues[ref].repo = ""
+
+    swept = client.post(f"/v1/goals/{goal['id']}/sweep", headers=OPERATOR).json()
+
+    assert ref not in swept["held"]
+    assert client.get(f"/v1/goals/{goal['id']}", headers=OPERATOR).json()["repos"] == [REPO, other]
+    [card] = client.get(f"/v1/goals/{goal['id']}/issues", headers=OPERATOR).json()["issues"]
+    assert (card["repo"], card["held_reason"]) == (other, None)
 
 
 def test_a_goal_without_the_setting_never_asks_a_model_for_an_issues_repo(world, monkeypatch):
