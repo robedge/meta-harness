@@ -56,6 +56,18 @@ def for_fix_run(check: dict[str, Any]) -> bool:
     return str(check.get("next") or failures.FIX_RUN) == failures.FIX_RUN
 
 
+def failed_and_stopped(checks: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The code host's checks a repair row keeps, as the ones that failed and the ones that stopped. The one rule for
+    both: what needs the operator (planner/actions.py base_said) and Repo health (planner/repo_health.py), so the
+    needs list, the Repos page and its marker never disagree. A check failed when its failure is the code's
+    (for_fix_run), which a fix task fixes. That includes one that stopped at a time limit of twice its usual time or
+    more: the code most likely makes it hang (failures.of_check). Every other check stopped where the code is not to
+    blame, such as on a lost runner or at a time limit that is too low, and no change to the code fixes it. Each keeps
+    its order."""
+    failed = [check for check in checks if for_fix_run(check)]
+    return failed, [check for check in checks if not for_fix_run(check)]
+
+
 @dataclass
 class Base:
     """How a base branch's newest commit stands. checks: the names that did not pass or are still running. reran: the
@@ -279,7 +291,8 @@ async def _evidence(repo: str, judged: _Judged) -> list[dict]:
     the step that was running when its limit stopped it, and how often it was started again at this commit. The
     planner reads them (planner/base_fix.py, planner/actions.py base_said), and said.py words them. The row's checks
     are JSON: code from before these were kept ignores them, and reads a row without them as a failure of the code
-    (for_fix_run)."""
+    (for_fix_run). The needs list and Repo health tell its failed checks from its stopped ones the same way
+    (failed_and_stopped)."""
     found = []
     for run, answer in judged.answers:
         output = ""
@@ -459,7 +472,7 @@ async def rerun(repo: str) -> list[str]:
     found = failures.unpassed(await code_hosts.of().check_runs(repo, sha))
     # A fix task is offered only when what of_check said of a check that did not pass is a fix run: one for a stop that
     # is not the code's would send a model at a failure no change to the code can fix.
-    fixable = any(for_fix_run(check) for check in row["checks"] or [])
+    fixable = bool(failed_and_stopped(row["checks"] or [])[0])
     if not any(r.actions_run for r in found):
         if fixable:
             raise RepairError(

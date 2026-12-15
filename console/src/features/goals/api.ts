@@ -254,7 +254,16 @@ export interface IssueProgress {
   pr_url: string | null;
   pr_state: "open" | "merged" | "closed" | null;
   // inherited: the failed checks that fail on the default branch too, which are not the change's to fix.
-  checks: { head_sha: string | null; state: "passed" | "failed" | "pending" | "none"; failed: string[]; inherited?: string[] } | null;
+  // stopped: the checks that stopped before they finished, which are no failure of the change. replaced: a newer
+  // commit holds the checks (head), whose own record comes once they end (planner/progress.py pull_request_view).
+  checks: {
+    head_sha: string | null;
+    state: "passed" | "failed" | "pending" | "none" | "stopped" | "replaced";
+    failed: string[];
+    inherited?: string[];
+    stopped?: string[];
+    head?: string | null;
+  } | null;
   // Whose words the pull request description's opening summary is: the run's own, or a fallback the
   // meta-harness wrote from its record of the run or from the branch's files. Null when none was recorded.
   summary_source?: "run" | "recorded" | "files" | null;
@@ -310,6 +319,8 @@ export interface IssueProgress {
   // what removing it does, whether a set-aside issue offers its button and what it says, and where work found already done is.
   column?: BoardColumn;
   says?: string;
+  // Whether its card shows says under its status, decided by the planner: only a line that adds to the status does.
+  says_shown?: boolean;
   // A model works on its task now (shown.working): its run, a review or a fix round, in Running or In review.
   at_work?: boolean;
   split_in_place?: boolean;

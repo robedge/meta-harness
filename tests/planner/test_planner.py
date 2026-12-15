@@ -1987,10 +1987,109 @@ def test_a_check_that_fails_on_the_base_too_is_served_apart_from_the_changes_own
     assert api.get("/v1/pulls/t-pr/checks", headers=OPERATOR).json()["inherited"] == ["tests"]
     assert len(base_reads) == reads
 
+    # Every failure is main's, and a check stopped beside it: the head stands as the run's wait judges it, stopped.
+    on_head["lint"] = "cancelled"
+    stopped = api.get("/v1/pulls/t-pr/checks", headers=OPERATOR).json()
+    assert (stopped["state"], stopped["failed"], stopped["stopped"], stopped["inherited"]) == (
+        "stopped",
+        [],
+        ["lint"],
+        ["tests"],
+    )
+    on_head["lint"] = "success"
+
     # A merge commit's checks stay as the code host reports them.
     pull["merge_sha"] = "m1"
     merged = api.get("/v1/pulls/t-pr/checks", headers=OPERATOR).json()
     assert (merged["of"], merged["state"], merged["failed"], merged["inherited"]) == ("merge", "failed", ["tests"], [])
+
+
+def test_a_check_that_stopped_is_listed_apart_from_a_failed_one_with_how_it_stopped(api, parts, monkeypatch):
+    """On 2026-12-14 GitHub stopped the console check of pull request #1675 at its 10-minute time limit, and the
+    Checks tab said "Failed (cancelled)". A stop is no failure of the change: the answer lists it apart, sums the
+    checks as every other reader does (code_hosts.checks_state), and says how each stopped in the server's words."""
+    from meta_harness import code_hosts
+    from meta_harness.code_hosts import PullRequest
+
+    _, _, tasks = parts
+    tasks.tasks["t-pr"] = {
+        "id": "t-pr",
+        "status": "running",
+        "pr_url": "https://github.com/o/r/pull/7",
+        "goal_id": None,
+    }
+    limit = "The job has exceeded the maximum execution time of 10m0s"
+    lost = "The self-hosted runner: r-1 lost communication with the server."
+    on_head: dict[str, tuple] = {}
+
+    def check(name, status, conclusion=None, notes=()):
+        times = {"started_at": "2026-12-14T23:35:00Z", "completed_at": None, "seconds": 600}
+        return {"name": name, **checks_said.of(status, conclusion, notes), **times, "url": ""}
+
+    async def read_pull_request(repo, number):
+        return PullRequest(repo, number, "", "open", "abc", "", base="main")
+
+    async def check_details(repo, ref):
+        return [] if ref == "HEAD" else [check(name, *how) for name, how in on_head.items()]
+
+    async def pending_suites(repo, sha):
+        return 0
+
+    async def branch_head(repo, branch):
+        return "b1"
+
+    async def check_runs(repo, sha):
+        return []
+
+    async def merge_base(repo, base, head):
+        return "b1"
+
+    monkeypatch.setattr(kept, "_heard", time.monotonic())
+    for name, fake in [
+        ("read_pull_request", read_pull_request),
+        ("check_details", check_details),
+        ("pending_suites", pending_suites),
+        ("branch_head", branch_head),
+        ("check_runs", check_runs),
+        ("merge_base", merge_base),
+    ]:
+        monkeypatch.setattr(code_hosts.GitHub, name, staticmethod(fake))
+
+    def read() -> dict:
+        return api.get("/v1/pulls/t-pr/checks", headers=OPERATOR).json()
+
+    def said(found: dict) -> dict[str, str]:
+        return {c["name"]: c["said"] for c in found["checks"]}
+
+    # A stop alone: the checks stopped, and nothing failed.
+    on_head.update(console=("completed", "cancelled", [limit]), tests=("completed", "success"))
+    alone = read()
+    assert (alone["state"], alone["failed"], alone["stopped"], alone["passed"]) == ("stopped", [], ["console"], 1)
+    assert said(alone) == {"console": "Stopped at its 10-minute time limit.", "tests": ""}
+    assert [c["ended"] for c in alone["checks"]] == ["stopped", "passed"]
+
+    # A failure of the change beside it decides, and the stop is still named apart.
+    on_head["tests"] = ("completed", "failure")
+    both = read()
+    assert (both["state"], both["failed"], both["stopped"], both["passed"]) == ("failed", ["tests"], ["console"], 0)
+    assert said(both)["tests"] == "", "a failure has no stop to say"
+
+    # Each way a check stops has its own words: canceled, and a runner that stopped answering.
+    on_head.update(console=("completed", "cancelled"), tests=("completed", "failure", [lost]))
+    other = read()
+    assert (other["state"], other["stopped"]) == ("stopped", ["console", "tests"])
+    assert said(other) == {
+        "console": "Stopped before finishing: it was canceled.",
+        "tests": "Stopped before finishing: the self-hosted runner: r-1 lost communication with the server.",
+    }
+
+    # A failure shows while another check still runs, as before stops were told apart. A stop waits for the rest.
+    on_head.clear()
+    on_head.update(tests=("completed", "failure"), e2e=("in_progress",))
+    assert (read()["state"], read()["failed"]) == ("failed", ["tests"])
+    on_head.update(tests=("completed", "cancelled"))
+    early = read()
+    assert (early["state"], early["failed"], early["stopped"]) == ("pending", [], ["tests"])
 
 
 def test_a_tasks_diff_and_a_line_comment_that_names_the_operator(api, parts, monkeypatch):
@@ -2170,11 +2269,24 @@ def test_a_merged_tasks_checks_a_newer_merge_canceled_show_the_run_that_replaced
 
     by_name = {c["name"]: c for c in found["checks"]}
     assert found["state"] == "pending" and found["failed"] == []
-    assert (by_name["tests"]["conclusion"], by_name["tests"]["replaced"]) == (
-        "success",
-        {"sha": "m1", "conclusion": "cancelled"},
+    # Each replaced run says how it ended in Muxxy's terms, with the sentence for a stop: the console reads no
+    # conclusion. GitHub's own word stays for a page loaded before the console read these.
+    assert (by_name["tests"]["ended"], by_name["tests"]["said"], by_name["tests"]["replaced"]) == (
+        "passed",
+        "",
+        {
+            "sha": "m1",
+            "conclusion": "cancelled",
+            "ended": "stopped",
+            "stop": "canceled",
+            "reason": "",
+            "limit_seconds": None,
+            "said": "Stopped before finishing: it was canceled.",
+        },
     )
-    assert by_name["deploy"]["status"] == "in_progress" and by_name["deploy"]["replaced"]["conclusion"] == "failure"
-    assert by_name["e2e"]["status"] == "queued" and by_name["e2e"]["replaced"]["conclusion"] == "cancelled"
+    assert by_name["deploy"]["status"] == "in_progress" and by_name["deploy"]["replaced"]["ended"] == "failed"
+    assert by_name["deploy"]["replaced"]["said"] == "", "a failure has no stop to say"
+    assert by_name["e2e"]["status"] == "queued" and by_name["e2e"]["replaced"]["ended"] == "stopped"
     assert by_name["e2e"]["ended"] is None, "a check shown as queued has not ended"
+    assert by_name["e2e"]["said"] == "", "nor stopped"
     assert "replaced" not in by_name["lint"]

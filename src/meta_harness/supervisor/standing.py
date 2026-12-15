@@ -16,6 +16,23 @@ from psycopg.rows import dict_row
 from meta_harness import outside, said
 from meta_harness.supervisor.rules import WAITS_ON_OUTSIDE, Decision, over
 
+# The situation in which the Task Manager found a review_unresolved task's last review passed at its pull request's
+# current commit (rules._parked).
+PASSED = "review_clean_conflict"
+
+
+def review_passed(situation: str, facts: dict | None) -> bool:
+    """Whether a standing says the Task Manager found the task's last review passed at its pull request's current
+    commit: the ask for its merge or the Task Manager's own step (its situation), or that ask set aside or taken at
+    YOLO (its facts' cause, rules._stopped). Every reader then asks for the merge (failures.review_passed)."""
+    return PASSED in (situation, (facts or {}).get("cause"))
+
+
+def review_conflicts(situation: str, facts: dict | None) -> bool:
+    """Whether a standing that says the review passed (review_passed) found the pull request conflicting with its base
+    too, which its decision's facts keep (`conflict`, rules._parked), so a card speaks of a conflict only then."""
+    return review_passed(situation, facts) and bool((facts or {}).get("conflict"))
+
 
 @dataclass
 class Standing:
@@ -119,6 +136,8 @@ def for_tasks(conn: psycopg.Connection, task_ids: list[str], autonomy: dict[str,
             "over": over(row["owner"], row["situation"]),
             "system": row["system"] or "",
             "outside": (row["system"] or None) if row["owner"] == "outside" else None,
+            "review_passed": review_passed(row["situation"], row["facts"]),
+            "review_conflicts": review_conflicts(row["situation"], row["facts"]),
             # What a person reads for the standing, at every voice (said.py `served`): the decision's sentence, or
             # for a row from before kinds, its reason cleaned.
             # autonomy: each task's goal's level, at which Assertive and YOLO read one sentence.

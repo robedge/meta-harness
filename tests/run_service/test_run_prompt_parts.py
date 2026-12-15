@@ -82,10 +82,10 @@ def _cases(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     }
     for name, (part, request) in parts.items():
         found[name] = part(request)
-    found["earlier:none"] = earlier_rounds.said([ROUNDS[2]], 3)
-    found["earlier:two"] = earlier_rounds.said(ROUNDS, 3)
+    found["earlier:none"] = earlier_rounds.said([ROUNDS[2]])
+    found["earlier:two"] = earlier_rounds.said(ROUNDS)
     long = dict(ROUNDS[0], summary="x" * (earlier_rounds.MOST_CHARS + 50))
-    found["earlier:long"] = earlier_rounds.said([long], 2)
+    found["earlier:long"] = earlier_rounds.said([long])
     found["base:none"] = base_checks.said_to_review([])
     found["base:two"] = base_checks.said_to_review(["e2e", "lint"])
     opened = [{"event_type": "pull_request_opened", "payload": {}}]

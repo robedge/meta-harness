@@ -53,7 +53,7 @@ const CASES: Record<NeedAction, { needs: Asked[]; byHand?: true }> = {
   no_repo_found: { needs: [about("no_repo_found")] },
   raise_budget: { needs: [about("raise_budget")] },
   raise_or_stop_watching: { needs: [about("raise_or_stop_watching")] },
-  fix_base: { needs: [about("fix_base", { rerun: true }), about("fix_base")] },
+  fix_base: { needs: [about("fix_base", { rerun: true }), about("fix_base"), about("fix_base", { rerun: true, fixable: false, link: "https://github.com/o/r/runs/1" })] },
   raise_check_limit: { needs: [about("raise_check_limit")] },
   fix_setting: { needs: [about("fix_setting")] },
   check_health: { needs: [about("check_health")] },
@@ -177,4 +177,20 @@ test("an item of the needs list becomes a command labeled by its button and what
   expect(JSON.parse(body(withRow))).toEqual({ max_usd: 5 });
   expect(JSON.parse(body(noRow))).toEqual({});
   expect(needCommand(needsYouItems([{ ...served, action: "" }])[0])).toBeNull();
+});
+
+test("a failing default branch offers Fix it only when a check is the code's to fix, and the palette follows", async () => {
+  const link = "https://github.com/o/r/runs/1";
+  const stopped = about("fix_base", { rerun: true, fixable: false, link });
+  const drawn = draw(stopped);
+  await waitFor(() => expect(drawn.first()?.textContent).toBe("Rerun checks"));
+  const buttons = screen.getByTestId("buttons");
+  expect([...buttons.querySelectorAll("button, a")].map((b) => b.textContent)).toEqual(["Rerun checks", "Open the check"]);
+  expect(within(buttons).getByText("Open the check").closest("a")?.getAttribute("href")).toBe(link);
+  // With no page to run them from, nothing is offered here: the need's own page settles it.
+  expect(firstButton(about("fix_base", { fixable: false }))).toBeNull();
+  cleanup();
+  // A check the code is to blame for: Fix it shows beside Rerun checks.
+  draw(about("fix_base", { rerun: true, fixable: true, link }));
+  await waitFor(() => expect(screen.getByText("Fix it")).toBeTruthy());
 });

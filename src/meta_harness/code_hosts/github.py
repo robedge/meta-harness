@@ -45,6 +45,7 @@ import re
 import httpx
 import shutil
 import tempfile
+import time
 from collections.abc import Awaitable, Callable, Collection, Iterable
 from datetime import datetime
 from functools import cache
@@ -84,6 +85,7 @@ from meta_harness.code_hosts.base import (
     STALE,
     NOT_STARTED,
     NEEDS_ACTION,
+    ERRORED,
 )
 from meta_harness import environment
 from meta_harness import issue_text
@@ -506,9 +508,27 @@ LIMIT_UNIT_SECONDS = {"h": 3600, "m": 60, "s": 1, "hour": 3600, "minute": 60, "s
 REPLACED_NOTE = re.compile(r"higher priority waiting request", re.I)
 # What GitHub writes on a job whose runner stopped answering, or was shut down, before the job could end.
 LOST_RUNNER_NOTE = re.compile(r"lost communication with the server|received a shutdown signal", re.I)
-# What was read of each completed check run, which never changes: by repo and check run, what GitHub wrote on it.
-_read_notes: dict[tuple[str, int], list[str]] = {}
+# What Muxxy read of each completed check run: by repo and check run, what GitHub wrote on it, and until when that
+# read stands (a time of _clock), or None for good. A read that found a note of GitHub's stands for good: GitHub does
+# not take one back from a completed job. A read that found none stands for NO_NOTES_SECONDS, since GitHub may write
+# its note a little after the job completes.
+_read_notes: dict[tuple[str, int], tuple[list[str], float | None]] = {}
 READ_NOTES_MOST = 1000
+# How long a read that found no note of GitHub's on a job stands before the job is read again. The waits for checks
+# read a commit's checks every 30 seconds (run_service/activities.py CHECKS_POLL_SECONDS, also the pause of the wait
+# for a merge commit's checks). Under that, each read of a wait reads such a job again and sees a note written since.
+# The reads one pass makes within seconds share the one call: check_runs and check_details, and the base's failures
+# read for each pull request on the same base.
+NO_NOTES_SECONDS = 20.0
+# The most pages of a job's annotations read, each of PAGE_SIZE. GitHub Actions lets a job's steps write 50 and
+# writes up to 50 of its own on a run (actions/toolkit docs/problem-matchers.md, Limitations), so one page holds
+# them. A step that writes on its own job through the Checks API can add more. Ten pages, 1,000 notes, read such a
+# job too, and one read of a job costs ten calls at most.
+NOTES_PAGES_MOST = 10
+# The most items GitHub gives on one page of a list (_pages).
+PAGE_SIZE = 100
+# The clock that times each read of notes: one that only moves forward.
+_clock = time.monotonic
 # The workflow runs read for a commit, by repo and commit, kept until a check run of a run not among them shows. What a
 # run is a run of never changes, so a commit whose checks are read every few seconds is asked for its runs only then.
 _kept_runs: dict[tuple[str, str], list[WorkflowRun]] = {}
@@ -584,20 +604,36 @@ def _passed(check: dict[str, Any]) -> bool:
     )
 
 
-def _status_ending(state: str) -> dict[str, Any]:
-    """How a commit status ended: it has no notes, and only passes, fails or is still pending."""
+def _status_ending(state: str, description: str = "") -> dict[str, Any]:
+    """How a commit status ended. `failure` fails: the system that posts it failed the change. `error` stops
+    (ERRORED): that system reported an error of its own, so the change did not fail it, and no GitHub Actions run
+    stands behind it to start again, so failures.of_check sends it to a person in place of a fix run. Its
+    description is that system's words for the error. A state GitHub adds later is a stop with no reason Muxxy
+    knows, as _ending reads a conclusion it does not know."""
     if state == "pending":
         return _facts(None)
-    return _facts(PASSED if state == "success" else FAILED)
+    if state == "success":
+        return _facts(PASSED)
+    if state == "failure":
+        return _facts(FAILED)
+    if state == "error":
+        return _facts(STOPPED, ERRORED, description)
+    return _facts(STOPPED)
 
 
 def merge_check_as_judged(check: dict[str, Any], merge_sha: str, later: dict[str, Any] | None) -> dict[str, Any]:
     """A merge commit's check that did not pass, as check_details gives it, the way the task's merge wait judges it
     (run_service.activities._merge_runs): the same check on a newer commit of the base, when there is one; one the
     newer commit holds (supervisor/failures.py newer_holds, which the wait asks too) whose newer run has not appeared
-    yet, as queued. Either carries `replaced`: the merge commit and how GitHub said the run it stands in for ended,
-    which the console reads. Any other is left as it is."""
-    replaced = {"sha": merge_sha, "conclusion": check.get("conclusion")}
+    yet, as queued. Either carries `replaced`: the merge commit and how the run it stands in for ended (the fields of
+    _facts that say so), which the console reads. `conclusion`, GitHub's own word, stays for a console page loaded
+    before it read those; no reader outside code_hosts/ reads it (tests/test_check_endings.py). Any other is left as
+    it is."""
+    replaced = {
+        "sha": merge_sha,
+        "conclusion": check.get("conclusion"),
+        **{key: check.get(key) for key in ("ended", "stop", "reason", "limit_seconds")},
+    }
     if later is not None:
         return {**later, "replaced": replaced}
     if failures.newer_holds(check.get("ended"), check.get("stop") or ""):
@@ -1044,6 +1080,24 @@ class GitHub:
         except GitHubAppError as err:
             raise app_failed(err, permissions) from err
 
+    async def _pages(
+        self, repo: str, permissions: dict[str, str], path: str, most: int | None = None
+    ) -> tuple[list[Any], bool]:
+        """Every item of a list GitHub gives a page at a time, in GitHub's order, and whether `most` pages cut it
+        short. A page shorter than PAGE_SIZE is the last. most: how many pages to read at most, so one list cannot
+        cost unbounded calls; None reads to the end. The one pager of this adapter."""
+        found: list[Any] = []
+        page = 1
+        while True:
+            batch = await self._github(repo, permissions, "GET", path, params={"per_page": PAGE_SIZE, "page": page})
+            batch = batch if isinstance(batch, list) else []
+            found += batch
+            if len(batch) < PAGE_SIZE:
+                return found, False
+            if most is not None and page >= most:
+                return found, True
+            page += 1
+
     async def _token(self, repo: str, permissions: dict[str, str]) -> str:
         if who := self.acts_as:
             try:
@@ -1462,9 +1516,15 @@ class GitHub:
 
     async def _runner_notes(self, repo: str, run: dict[str, Any]) -> list[str]:
         """What GitHub wrote on a completed GitHub Actions job that did not pass: the messages of its annotations
-        filed under RUNNER_NOTES_PATH, kept once read, since a completed check run never changes. Nothing for any
-        other check. Nothing, after a warning, when they cannot be read: how it ended is then read from its
-        conclusion alone, and the read of the commit's checks goes on."""
+        filed under RUNNER_NOTES_PATH, from every page of them up to NOTES_PAGES_MOST. A job's steps may write many
+        notes on the repo's files before GitHub writes its own as the job ends, so GitHub's may be on a later page.
+        Nothing for any other check.
+
+        A read that found a note of GitHub's is kept for good (_read_notes). One that found none is kept for
+        NO_NOTES_SECONDS and then made again, so a note GitHub writes a little after the job completes is seen. One
+        that NOTES_PAGES_MOST cut short is kept for good too: a read again would read the same pages. Nothing, after
+        a warning, when they cannot be read: how it ended is then read from its conclusion alone, and the read of the
+        commit's checks goes on."""
         if (
             run.get("status") != "completed"
             or run.get("conclusion") not in _NOTED
@@ -1473,33 +1533,32 @@ class GitHub:
         ):
             return []
         key = (repo.lower(), int(run["id"]))
-        if key not in _read_notes:
-            try:
-                found = await self._github(
-                    repo,
-                    READ_CHECKS,
-                    "GET",
-                    f"/repos/{repo}/check-runs/{run['id']}/annotations",
-                    params={"per_page": 100},
-                )
-            except CodeHostError as err:
-                log.warning(
-                    "%s: what GitHub wrote on the check %s could not be read, so its conclusion alone says how it "
-                    "ended: %s",
-                    repo,
-                    run.get("name"),
-                    err,
-                    extra={"problem": "outside"},
-                )
-                return []
-            if len(_read_notes) >= READ_NOTES_MOST:
-                _read_notes.clear()
-            _read_notes[key] = [
-                str(note.get("message") or "")
-                for note in (found if isinstance(found, list) else [])
-                if isinstance(note, dict) and note.get("path") == RUNNER_NOTES_PATH
-            ]
-        return _read_notes[key]
+        kept = _read_notes.get(key)
+        if kept is not None and (kept[1] is None or _clock() < kept[1]):
+            return kept[0]
+        try:
+            found, cut = await self._pages(
+                repo, READ_CHECKS, f"/repos/{repo}/check-runs/{run['id']}/annotations", NOTES_PAGES_MOST
+            )
+        except CodeHostError as err:
+            log.warning(
+                "%s: what GitHub wrote on the check %s could not be read, so its conclusion alone says how it "
+                "ended: %s",
+                repo,
+                run.get("name"),
+                err,
+                extra={"problem": "outside"},
+            )
+            return []
+        notes = [
+            str(note.get("message") or "")
+            for note in found
+            if isinstance(note, dict) and note.get("path") == RUNNER_NOTES_PATH
+        ]
+        if kept is None and len(_read_notes) >= READ_NOTES_MOST:
+            _read_notes.clear()
+        _read_notes[key] = (notes, None if notes or cut else _clock() + NO_NOTES_SECONDS)
+        return notes
 
     async def _endings(self, repo: str, runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """How each of a commit's check runs ended (_ending), for check_runs and check_details alike.
@@ -1547,7 +1606,7 @@ class GitHub:
                     status="in_progress" if state == "pending" else "completed",
                     summary=status.get("description") or "",
                     completed_at=None if state == "pending" else status.get("updated_at"),
-                    **_status_ending(state),
+                    **_status_ending(state, status.get("description") or ""),
                 )
             )
         return found
@@ -1625,7 +1684,8 @@ class GitHub:
     async def check_details(self, repo: str, ref: str) -> list[dict[str, Any]]:
         """Every check on a commit (or a branch's newest), for an operator to watch: its name, how it stands, how it
         ended (the fields of CheckRun that say so, as check_runs reads them), when it started and ended, how long it
-        ran, and where its log is. `conclusion` is GitHub's own word, which the console reads. Commit statuses are
+        ran, and where its log is. `conclusion` is GitHub's own word, kept for a console page loaded before the
+        console read `ended`: no reader outside code_hosts/ reads it (tests/test_check_endings.py). Commit statuses are
         included as checks of their own, with no times. The jobs of Dependabot updates are left out, as check_runs
         does. Read only."""
         runs = await self._commit_check_runs(repo, ref)
@@ -1650,7 +1710,7 @@ class GitHub:
                     "name": status["context"],
                     "status": "in_progress" if pending else "completed",
                     "conclusion": None if pending else ("success" if status["state"] == "success" else "failure"),
-                    **_status_ending(status["state"]),
+                    **_status_ending(status["state"], status.get("description") or ""),
                     "started_at": None,
                     "completed_at": None,
                     "seconds": None,
@@ -1989,33 +2049,21 @@ class GitHub:
 
     async def pull_request_files(self, repo: str, number: int) -> list[dict]:
         """Each file the pull request changes: its path, status, added and removed line counts, and patch."""
-        files: list[dict] = []
-        page = 1
-        while True:
-            batch = await self._github(
-                repo,
-                READ_PULL_REQUEST,
-                "GET",
-                f"/repos/{repo}/pulls/{number}/files",
-                params={"per_page": 100, "page": page},
-            )
-            files += [
-                {
-                    "path": f["filename"],
-                    # A renamed file's old path: a change that moves a file out of a path still changed that path.
-                    "previous_path": f.get("previous_filename"),
-                    "status": f.get("status", "modified"),
-                    # The file's contents, as git names them.
-                    "sha": f.get("sha"),
-                    "additions": f.get("additions", 0),
-                    "deletions": f.get("deletions", 0),
-                    "patch": f.get("patch"),
-                }
-                for f in batch or []
-            ]
-            if len(batch or []) < 100:
-                return files
-            page += 1
+        listed, _ = await self._pages(repo, READ_PULL_REQUEST, f"/repos/{repo}/pulls/{number}/files")
+        return [
+            {
+                "path": f["filename"],
+                # A renamed file's old path: a change that moves a file out of a path still changed that path.
+                "previous_path": f.get("previous_filename"),
+                "status": f.get("status", "modified"),
+                # The file's contents, as git names them.
+                "sha": f.get("sha"),
+                "additions": f.get("additions", 0),
+                "deletions": f.get("deletions", 0),
+                "patch": f.get("patch"),
+            }
+            for f in listed
+        ]
 
     async def comment_on_lines(
         self,

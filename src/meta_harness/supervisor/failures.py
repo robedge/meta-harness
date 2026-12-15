@@ -11,7 +11,12 @@ reason a run ended, or the kind of stop the workflow decided (run_service/workfl
 `reason_facts`, else its `reason_kind`). `CAUSES` says what each cause comes to, and `of` reads a task by it. A
 record with no cause in the table is read by its words (`from_words`), as every record was before causes were
 recorded: one from before the change, one the earlier code writes while a deploy restarts the services, or a
-cause the table does not know yet.
+cause the table does not know yet. Only such a record is sent to the model that reads failures (diagnose.py).
+
+Every kind a run ends with is in one of three places. A stop that means the same for every record is a row of
+`CAUSES`. A stop that says where a run stopped, while the real cause differs from record to record, records that
+cause as its `cause` fact and has no row (`RECORDS_CAUSE`). An ending that is no stop is in `NOT_STOPS`.
+tests/supervisor/test_every_ending.py reads the run workflow to hold every kind it writes to that.
 
 `kind` reads the recorded reason and answers transient or permanent. It answers transient only for the
 errors named here, each one a failure of the control plane or of something it depends on; anything it does
@@ -208,6 +213,9 @@ class Cause:
     # Task Manager's carries what the task spent (remedies/drive.py), the guess with it, so its next run would stop
     # for budget: the Task Manager sends it back on no model. A person's Retry gives the task its limit again.
     guessed: bool = False
+    # The run's own work ended it before it made the change: it ran out of turns or time, or changed nothing. A person's
+    # step lifts it, and a stronger model may get past it first (stronger_serves).
+    stronger_helps: bool = False
 
 
 CAUSES: dict[str, Cause] = {
@@ -230,10 +238,10 @@ CAUSES: dict[str, Cause] = {
     "ImageMissing": Cause("none", "config", lift=PERSON),
     # --- the reason a run ended (the harness server's end_reason) ---
     # Muxxy tries a stronger model and a split first. After those, a person makes the issue smaller.
-    "max_turns": Cause("none", "limit", out_of_run=True, lift="edit_issue"),
-    "turn_limit": Cause("none", "limit", out_of_run=True, lift="edit_issue"),
-    "max_minutes": Cause("none", "limit", out_of_run=True, lift="edit_issue"),
-    "time_limit": Cause("none", "limit", out_of_run=True, lift="edit_issue"),
+    "max_turns": Cause("none", "limit", out_of_run=True, lift="edit_issue", stronger_helps=True),
+    "turn_limit": Cause("none", "limit", out_of_run=True, lift="edit_issue", stronger_helps=True),
+    "max_minutes": Cause("none", "limit", out_of_run=True, lift="edit_issue", stronger_helps=True),
+    "time_limit": Cause("none", "limit", out_of_run=True, lift="edit_issue", stronger_helps=True),
     # A new run with the same limit stops at it again: a person raises the limit.
     "spend_limit": Cause("none", "spend_limit", lift=PERSON),
     "model_error": Cause("wait", "model", system="model_provider", lift=WAIT),
@@ -245,8 +253,8 @@ CAUSES: dict[str, Cause] = {
     # A run failed and its cleanup failed too, so it counts its whole spend limit (run_service/workflows.py
     # _unclosed_end). A person retries it, and Muxxy does not: its retry would start into a limit the guess used up.
     "run_cleanup_failed": Cause("none", "infrastructure", lift=PERSON, guessed=True),
-    # A person says in the issue what to change, and a new run can make the change.
-    "nothing_changed": Cause("none", "no_change", lift="edit_issue"),
+    # A person says in the issue what to change, and a new run can make the change. Muxxy tries a stronger model first.
+    "nothing_changed": Cause("none", "no_change", lift="edit_issue", stronger_helps=True),
     # The model's replies hit the output limit before it made the change. Another try may do the same, so Muxxy
     # does not retry it by itself, but a new run a person starts can pass.
     "cut_off": Cause("none", "cut_off", lift=RUN),
@@ -257,12 +265,44 @@ CAUSES: dict[str, Cause] = {
     # same way until it merges, and a person has nothing to give, so Muxxy waits for it and asks nobody.
     "needs_work": Cause("wait", unmerged=True, lift=WAIT),
     "spend_limit_used": Cause("none", "spend_limit", lift=PERSON),
+    # The goal had no budget left for the task's runs, and no one raised it within the hold, or an operator ended the
+    # hold: only a person raising the goal's budget lifts it.
+    "goal_budget_ended": Cause("none", lift=PERSON),
+    # A security review did not pass the task's change to a workflow file, so nothing was pushed: a new run writes the
+    # change again.
+    "workflow_change_insecure": Cause("none", lift=RUN),
+    # Nobody approved the task's change to a workflow file within a day: a retry asks again.
+    "workflow_change_not_approved": Cause("none", lift=RUN),
+    # The merge commit's checks did not finish, or failed with no output a fix run could act on: GitHub Actions'.
+    "merge_checks_pending": Cause("wait", system="github_actions", lift=WAIT),
+    "merge_checks_no_output": Cause("wait", system="github_actions", lift=WAIT),
+    # A check failed on the merge commit, and its fix changed nothing or used the fix rounds.
+    "merge_checks_fix_nothing": Cause("none", lift=RUN),
+    "merge_checks_rounds_used": Cause("none", lift=RUN),
+    # Or found the task's spend limit used: a new run with the same limit stops at it again, so a person raises it.
+    "merge_checks_spend_used": Cause("none", "spend_limit", lift=PERSON),
     # Another set of fix rounds can settle the review.
     "fix_rounds_used": Cause("none", "fix_rounds", lift=RUN),
+    # A security review did not pass the pull request, and no fix round was left for it.
+    "insecure_no_round": Cause("none", "fix_rounds", lift=RUN),
+    # The conflict fix runs did not resolve the pull request's conflict with its base. One that kept a clean review from
+    # merging records clean_conflict_no_round as its cause (run_service/workflows.py _conflict_cause).
+    "conflict_unresolved": Cause("none", lift=RUN),
+    # A fix round changed nothing, so the review's findings stand.
+    "fix_changed_nothing": Cause("none", lift=RUN),
+    # A fix round asked only for failed checks changed nothing, and those checks failed the same way when run once more
+    # at the same commit (run_service/workflows.py _review_loop). No review found anything. A fix run that finds
+    # nothing to change has usually found that the check fails for a reason outside the change, so its answer says
+    # why. A stronger model tries once, then a person decides with that answer, and nothing starts the task over
+    # (KEEPS_WORK).
+    "checks_still_fail": Cause("none", lift="retry_stronger"),
+    # The task's spend limit was used before its next fix round: a new run with the same limit stops at it again.
+    "fix_spend_used": Cause("none", "spend_limit", lift=PERSON),
     "clean_conflict_no_round": Cause("none", "clean_conflict", clean_blocked=True, lift="resolve_and_merge"),
     # --- a pull request's check that stopped, where no failure was the work's (of_check, CHECK_CAUSES) ---
     # supervisor/explain.py words each from its cause and facts, so none names a diagnosis its words choose.
-    # It stopped while GitHub Actions was down: the task waits for Actions, and goes back to its review once it is back.
+    # It stopped while GitHub Actions was down, or failed then with its run again still due (of_check): the task waits
+    # for Actions, and goes back to its review once it is back, whose wait runs the check again.
     "checks_stopped_outside": Cause("wait", system="github_actions", lift=WAIT),
     # It stopped again at a time limit under twice its usual time: the limit is the repo's. The task waits for it,
     # and the Task Manager sends it back once the default branch changes a workflow file (supervisor/rules.py
@@ -277,7 +317,114 @@ CAUSES: dict[str, Cause] = {
     # workflows.py _merge). The task is ready again, and the Task Manager sends it back through its review loop, whose
     # wait starts the check again (supervisor/rules.py _stopped_check). A person's retry does the same.
     "merge_refused_check_stopped": Cause("none", lift=RUN),
+    # --- a review or security review run that gave no verdict, for a reason of its own (reviewer_cause) ---
+    # The reviewer is not the task's work: its turn or time limit, a full disk or a reply cut off says nothing of the
+    # change, so no issue is split or edited for it. A new review can pass, so Muxxy retries it as it retries a run
+    # that timed out: a review loop goes back to review, and a failed task runs again, each one of the task's tries,
+    # with the retry waits (supervisor/rules.py). Once those are used, a person is asked, with Retry first.
+    "reviewer_limit": Cause("retry", "no_verdict", lift=RUN),
+    "reviewer_disk_limit": Cause("retry", "no_verdict", lift=RUN),
+    "reviewer_cut_off": Cause("retry", "no_verdict", lift=RUN),
+    # Its run finished and gave no verdict.
+    "reviewer_no_verdict": Cause("retry", "no_verdict", lift=RUN),
 }
+
+# The cause a run records when it got no grant to start with: the task's spend limit is used.
+NO_GRANT = "spend_limit_used"
+# The cause a run records when its goal had no budget left for it, and the hold for more ended.
+GOAL_BUDGET_ENDED = "goal_budget_ended"
+# The causes only a person lifts: a spend limit or a goal's budget that is used, a setting. A new run stops the same
+# way until they act, so the Task Manager starts none for a task stopped on one, on any model (supervisor/rules.py).
+PERSON_LIFTS = tuple(name for name, cause in CAUSES.items() if cause.lift == PERSON)
+
+
+def stronger_serves(cause: str) -> bool:
+    """Whether the Task Manager may send a stronger model for a failed task that stopped on this cause
+    (supervisor/rules.py _failed). A model is sent only a failure that is the work's: a cause a new run or a stronger
+    model lifts, and the work's own end that a stronger model may get past (Cause.stronger_helps). A cause only a person
+    lifts, a wait, what only a person gives, a full disk and a conflict to resolve get none, since a stronger model
+    stops the same way. A cause the table lacks is decided as before causes were recorded, so it may have one."""
+    found = CAUSES.get(cause)
+    return found is None or found.lift in (RUN, "retry_stronger") or found.stronger_helps
+
+
+# The ends of a run that speak of the task's own work: it ran out of room (out_of_run, which splits an issue as too
+# large for one run), it filled its disk (the issue must need less), or its reply was cut off before the change. A
+# review or security review run is not that work, so its stop records the reviewer's own cause for each
+# (reviewer_cause).
+WORK_ENDS = (*(name for name, cause in CAUSES.items() if cause.out_of_run), "DiskLimit", "cut_off")
+# A reviewer's end, as the cause its stop records: each end that speaks of the task's own work, and a run that finished
+# with no verdict ("completed", the harness's end reason for a run that ended on its own).
+REVIEWER_CAUSES = {
+    **{end: "reviewer_limit" for end in WORK_ENDS if CAUSES[end].out_of_run},
+    "DiskLimit": "reviewer_disk_limit",
+    "cut_off": "reviewer_cut_off",
+    "completed": "reviewer_no_verdict",
+}
+# Those causes, once each.
+REVIEWER_STOPS = tuple(dict.fromkeys(REVIEWER_CAUSES.values()))
+
+# The kinds a review loop stops at in a fix round for a review's findings, each its own cause: its fix rounds were
+# used, a security review refused the change with no fix round left, or a fix round changed nothing. A fix round whose
+# run did not finish (fix_unfinished) records the run's own end as its cause instead, and a merge commit's fix whose
+# loop stopped at any of them records the same cause (wrapped_cause).
+FINDINGS = ("fix_rounds_used", "insecure_no_round", "fix_changed_nothing")
+
+# The stops that say where a run stopped while the real cause differs from record to record, such as a fix run that
+# did not finish: on its turn limit, on the model provider's error or for want of a grant. Each records that cause as
+# its `cause` fact (run_service/workflows.py): the type of the error its run raised, the run's end reason, NO_GRANT,
+# or the cause an inner review loop ended on. None has a row of its own, since a fixed row cannot be right for every
+# record, and a wrong one can send a task into a run it cannot pay for. cause_of reads the fact. A record without
+# one, or with one the table lacks, is read by its words, and then by the model (diagnose.py).
+RECORDS_CAUSE = (
+    # An error the workflow did not decide itself, by its type (run_service/workflows.py _error_kind).
+    "run_error",
+    "run_code_host_error",
+    "run_no_model_key",
+    "run_config_error",
+    "run_system_down",
+    "run_disk_limit",
+    # A run that ended for good, by its end reason or its error's type.
+    "run_ended_for_good",
+    # A review loop an error stopped, by the error's type.
+    "review_loop_stopped",
+    # A fix or review run that did not finish or gave no verdict, by its run's end. A review run's end that speaks of
+    # the task's own work records the reviewer's own cause instead (reviewer_cause).
+    "fix_unfinished",
+    "merge_checks_fix_unfinished",
+    "review_no_verdict",
+    "security_no_verdict",
+    "workflow_change_no_verdict",
+    # A fix for checks that failed after the merge that did not merge, by the cause its own review loop ended on.
+    "merge_fix_unresolved",
+)
+
+# The endings a run records that are no stop (run_service/workflows.py): nothing stopped the work, so no cause is read
+# for them.
+NOT_STOPS = (
+    # Parked as ready: the pull request waits for its merge, by a person or by the Task Manager.
+    "unreviewed",
+    "base_pending",
+    "base_failing",
+    "ready_off_hours",
+    "ready_for_merge",
+    "ready_no_goal",
+    "security_refused",
+    "held_for_operator",
+    "merge_refused_by_github",
+    # Closed: the work merged or was done already, the run had nothing more to do, or the issue waits for a person.
+    "smoke_finished",
+    "planned",
+    "needs_person",
+    "already_done",
+    "merged_before",
+    "merged",
+    "run_finished",
+    "pull_merged_outside",
+    # Canceled: a person canceled the task, or closed its pull request without merging.
+    "run_canceled",
+    "pull_closed_outside",
+)
 
 
 # What held an issue, recorded as `held_kind` on its link beside the reason (planner/sweep.py, planner/store.py).
@@ -410,6 +557,25 @@ def cause_of(reason_kind: str | None, facts: dict[str, Any] | None) -> str:
         if name in CAUSES:
             return name
     return ""
+
+
+def wrapped_cause(reason_kind: str, facts: dict[str, Any]) -> str:
+    """The cause a stop that wraps an inner review loop's end records (merge_fix_unresolved): the cause that loop ended
+    on, its `cause` fact when the table knows it, else its kind. Not a check that stopped (CHECK_CAUSES): the Task
+    Manager decides one by the check's own data (check_stop), which the wrapping record does not carry, so that record
+    is read by its words."""
+    cause = cause_of(reason_kind, facts) or reason_kind
+    return "" if cause in CHECK_CAUSES else cause
+
+
+def reviewer_cause(end: str) -> str:
+    """The cause a review or security review run's end records for the stop it leads to (review_no_verdict,
+    security_no_verdict, workflow_change_no_verdict). Such a run is not the task's own work, so an end that speaks of
+    that work (WORK_ENDS), and a run that finished with no verdict, records the reviewer's own cause (REVIEWER_CAUSES),
+    whose row says a new review can pass: no issue is split or edited for a reviewer's limit. Any other end, such as a
+    system that stopped answering, a setting or the task's spend limit, says the same of a reviewer's run as of the
+    task's own."""
+    return REVIEWER_CAUSES.get(end, end)
 
 
 def read(reason: str | None, reason_kind: str | None = None, facts: dict[str, Any] | None = None) -> Read:
@@ -663,6 +829,11 @@ CHECK_STOPPED = "check_stopped"
 # In the order that decides for several checks at once, after any failure of the work's: an outage first, then a
 # limit that is too low, then what a person is asked.
 CHECK_CAUSES = (CHECKS_STOPPED_OUTSIDE, CHECK_LIMIT_LOW, CHECK_LIMIT_UNKNOWN, CHECK_STOPPED)
+# A fix round asked only for failed checks changed nothing, and the checks failed the same way when run once more.
+CHECKS_STILL_FAIL = "checks_still_fail"
+# The causes no step starts over (supervisor/rules.py _parked, moves.ranked): the work may be right, and a start over
+# throws it away for a check that fails for a reason outside the change.
+KEEPS_WORK = (CHECKS_STILL_FAIL,)
 # The causes a person is asked about, at every level of autonomy (supervisor/rules.py): no model is sent. A limit
 # that is too low is not among them: the task waits for the repo's limit, which is asked about once for the repo.
 CHECK_ASKS = (CHECK_LIMIT_UNKNOWN, CHECK_STOPPED)
@@ -696,6 +867,7 @@ def of_check(
     startable: bool = True,
     limit_seconds: int | None = None,
     usual_seconds: int | None = None,
+    again: bool = False,
 ) -> CheckFailure:
     """Whose a pull request's check that did not pass is, and what comes next, from what the wait knows of it.
 
@@ -703,15 +875,25 @@ def of_check(
     ending the host did not name (None) did not finish, so it is a stop.
     on_base: the base fails it too. actions_down: GitHub Actions is down now. newer_commit: a newer commit holds the
     check, as the host said (REPLACED) or because the pull request's head moved. rerun_left: for a failed check, its
-    one re-run for the task is not used and can be made. starts: for a stopped check, how often it was started again
-    at this commit; startable: whether it can be started at all. limit_seconds and usual_seconds: its time limit and
-    how long it usually takes, when known.
+    one re-run for the task is not used and the code host can make it, whether or not Actions is down now. starts: for
+    a stopped check, how often it was started again at this commit; startable: whether it can be started at all.
+    limit_seconds and usual_seconds: its time limit and how long it usually takes, when known. again: for a failed
+    check, a fix run that changed nothing asked for it to run once more at this commit, and it has not yet
+    (run_service/shared.py ChecksRequest.again).
+
+    A failed check that is due to run again (its re-run for the task, or once more after a fix run that changed
+    nothing) waits for GitHub Actions while it is down, as a check that stopped does: a re-run then starts nothing or
+    fails as the first did, and the failure may be the outage's. Once Actions is back it runs again, and what it does
+    then decides. One whose re-run is used failed for a reason on that re-run, and goes to a fix run during an outage
+    too.
 
     A model is sent only a failure that is the work's: a stop goes to its owner, and only one at a time limit of
     twice its usual time or more is the work's."""
     if ended == FAILED:
         if on_base:
             return CheckFailure(BASE, BASE_REPAIR)
+        if actions_down and (again or rerun_left):
+            return CheckFailure(OUTSIDE, WAIT_FOR_ACTIONS, CHECKS_STOPPED_OUTSIDE)
         if rerun_left:
             return CheckFailure(NOT_KNOWN, RERUN)
         return CheckFailure(WORK, FIX_RUN)
@@ -827,13 +1009,57 @@ def of_checks(answers: Iterable[CheckFailure]) -> tuple[str, str]:
     return "passed", ""
 
 
-def check_stop(task: dict[str, Any]) -> str:
-    """The cause a review_unresolved task's loop ended on when that was a pull request's check that stopped, where no
-    failure was the work's (CHECK_CAUSES): no review has findings, and the cause says what happens next. "" for any
-    other task."""
+def review_stop(task: dict[str, Any]) -> str:
+    """Why a review_unresolved task's review loop stopped: the cause its record names that the table knows (`of`). The
+    one read of it: the Task Manager (supervisor/loop.py), what needs a person (planner/actions.py), the tracker's
+    progress line and the plan board all take the cause from here, and decide and word the task from it. "" for any
+    other task, and for a record whose cause the table lacks, which is read as every record was before causes were
+    recorded (findings_left)."""
     if task.get("status") != "review_unresolved":
         return ""
-    cause = of(task).cause
+    return of(task).cause
+
+
+def findings_left(cause: str) -> bool:
+    """Whether a review loop that stopped on this cause (review_stop) left a review's findings standing, so the task is
+    decided and worded as one with findings: more fix rounds on a stronger model, a start over, Merge as it is.
+
+    That is where the loop stopped, a fix round for a review's findings, read with the cause, which says what lifts
+    it. A fix round that used the rounds, met a security refusal with none left or changed nothing records its kind as
+    its cause (FINDINGS). One whose run did not finish (fix_unfinished, or the inner loop of merge_fix_unresolved)
+    records the run's own end: a turn or time limit, a full disk or a reply cut off (WORK_ENDS) leaves the findings
+    standing, and only a fix run records such an end at a review loop, since a reviewer's records its own cause
+    (REVIEWER_CAUSES). Any other end of a fix run decides first, whatever step the loop stopped at: a cause only a
+    person lifts (a spend limit, a setting), a permission, or an outside system's or a transient error's, which the
+    Task Manager sends back to review (supervisor/rules.py _parked). More fix rounds on a stronger model help none of
+    them. A cause the table lacks ("") is read as it was before causes were recorded, as findings."""
+    return not cause or cause in FINDINGS or cause in WORK_ENDS
+
+
+def left_findings(task: dict[str, Any]) -> bool:
+    """Whether the task is a review_unresolved one whose review loop stopped with a review's findings standing
+    (findings_left of its review_stop). Only such a task is said to have findings, or is offered their steps."""
+    return task.get("status") == "review_unresolved" and findings_left(review_stop(task))
+
+
+def review_passed(task: dict[str, Any]) -> bool:
+    """Whether the Task Manager found the review_unresolved task's last review passed at its pull request's current
+    commit, whatever its loop stopped on after (its standing, supervisor/standing.py for_tasks). The needs list, the
+    tracker and the plan board then ask for the merge, as the Task Manager does (rules._parked), never for a stopped
+    review's step, such as a higher limit or a split, which would drop work that passed."""
+    return task.get("status") == "review_unresolved" and bool((task.get("standing") or {}).get("review_passed"))
+
+
+def review_conflicts(task: dict[str, Any]) -> bool:
+    """Whether the Task Manager found the review_unresolved task's last review passed (review_passed) and its pull
+    request conflicting with its base (standing.review_conflicts): only then does its card speak of a conflict."""
+    return review_passed(task) and bool((task.get("standing") or {}).get("review_conflicts"))
+
+
+def check_stop(task: dict[str, Any]) -> str:
+    """The cause a review_unresolved task's loop ended on when that was a pull request's check that stopped, where no
+    failure was the work's (CHECK_CAUSES): review_stop, for those causes. "" for any other task."""
+    cause = review_stop(task)
     return cause if cause in CHECK_CAUSES else ""
 
 

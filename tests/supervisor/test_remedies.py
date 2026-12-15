@@ -473,3 +473,26 @@ async def test_a_raise_the_owner_presses_as_the_remedy_runs_raises_the_limit_onc
 
     tasks.budget = refuse
     assert await raise_limit.RaiseLimit().apply(Context(dict(task), None, None, None, supervisor)) is None
+
+
+async def test_a_send_back_for_its_review_says_whether_a_review_follows():
+    """A review that passed at the pull request's head stands, and the resumed loop runs only its checks
+    (run_service/workflows.py _resume): the send-back's words say so. With no such review, another review runs."""
+    from meta_harness.supervisor.loop import Supervisor
+    from meta_harness.supervisor.remedies import Context
+
+    tasks = Tasks()
+    supervisor = Supervisor(tasks, Events(), Workflows(), Host())
+    decision = rules.Decision("supervisor", "merge_check_stopped", "why", action="review", kind="merge_check_stopped")
+    for remedy in ("review", "fix_again"):
+        for stands in (True, False):
+            task = tasks.add("ready")
+            facts = rules.Facts("ready", "none", "open", "active", "", False, True, False, review_stands=stands)
+            outcome = await registry.get(remedy).apply(Context(task, None, None, decision, supervisor, facts))
+            assert outcome is not None
+            assert ("another review" not in outcome.did) == stands, (remedy, stands, outcome.did)
+            assert ("keeping the review that passed" in outcome.did) == stands, (remedy, stands, outcome.did)
+    assert registry.get("review").words(Context({}, None, None, decision, supervisor)) == (
+        "sent it back for another review",
+        "its checks and review run again, and a fix run fixes what they find",
+    ), "with no facts, the words are as before"

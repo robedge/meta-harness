@@ -165,9 +165,11 @@ def _minutes(check: str, minutes: int) -> check_limits.Check:
     ("check", "minutes", "where"),
     [
         # Found by its name: the job is `console` in control-plane.yml.
-        ("console web app", 20, "control-plane.yml: job console has a timeout-minutes of 20"),
+        ("console web app", 5, "control-plane.yml: job console has a timeout-minutes of 5"),
         # Found by its id: the job `test`, named "control plane tests".
-        ("test", 10, "control-plane.yml: job test has a timeout-minutes of 10"),
+        ("test", 5, "control-plane.yml: job test has a timeout-minutes of 5"),
+        # A part, found by its name and not its result job's.
+        ("control plane tests part (the rest)", 10, "control-plane.yml: job test-parts has a timeout-minutes of 10"),
         # A matrix job, found by its name with the values GitHub adds.
         ("sandbox check part (unit)", 30, "e2e.yml: job image-check-parts has a timeout-minutes of 30"),
     ],

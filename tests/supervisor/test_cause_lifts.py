@@ -8,7 +8,7 @@ import pytest
 from meta_harness.supervisor import failures, moves, rules
 from meta_harness.supervisor.rules import Facts, decide
 
-from .test_causes import RECORDED, _task
+from .test_causes import MEANT, RECORDED, REVIEWERS, _task
 
 # The person's moves a cause may name: each is a button that does a step only a person can do.
 PERSONS = {"edit_issue", "add_model_key", "reconnect_github", "install_app"}
@@ -27,6 +27,8 @@ def _failed(cause: str, **more) -> Facts:
         lift=read.lift,
         unmerged=read.unmerged,
         stronger_left=False,
+        # A stronger model's fix rounds, the move that lifts checks still failing after a fix that changed nothing.
+        fix_again_left=True,
         drives_left=True,
         retry_due=True,
     )
@@ -55,10 +57,19 @@ def _planners(name: str) -> bool:
     return rule is not None and rule.owners == ("planner",)
 
 
+# The rows that say another lift than their words read, since what the words read was wrong: a merge commit's fix
+# that found the task's spend limit used stops at it again on a new run, so a person raises it.
+RELIFTED = {"merge_checks_spend_used": failures.PERSON}
+
+
 def test_a_cause_and_its_reasons_words_say_the_same_lift():
-    """A record from before causes is lifted the same way, unless its words name no diagnosis."""
+    """A record from before causes is lifted the same way, unless its words name no diagnosis, or name no cause at all
+    and its row says what Muxxy wrote (MEANT), or its words read the wrong lift (RELIFTED, and a reviewer's own end,
+    test_causes.REVIEWERS)."""
+    for name, lift in RELIFTED.items():
+        assert failures.of(_task(name)).lift == lift != failures.from_words(_task(name)["status_reason"]).lift
     for name in failures.CAUSES:
-        if name in WORDLESS:
+        if name in WORDLESS or name in MEANT or name in RELIFTED or name in REVIEWERS:
             continue
         task = _task(name)
         assert failures.from_words(task["status_reason"]).lift == failures.of(task).lift, name
@@ -92,7 +103,7 @@ def test_muxxy_never_runs_a_task_again_while_its_cause_holds():
         taken = moves.taken_at_yolo(situation, facts)
         if _planners(name):
             # Only a review loop records it, and the Task Manager hands that task to the planner, with no move.
-            parked = Facts("review_unresolved", pull="open", goal="active", autonomy="yolo", check_cause=name)
+            parked = Facts("review_unresolved", pull="open", goal="active", autonomy="yolo", cause=name)
             assert decide(parked).owner == "planner" and not decide(parked).action, name
         elif cause.lift == failures.RUN:
             assert taken == "retry", name

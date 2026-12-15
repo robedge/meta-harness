@@ -308,7 +308,7 @@ class Supervisor:
                 # end sent now could arrive with it and win. The hold is looked at again on a later pass.
                 continue
             if decision.action and _due(decision, earlier if not changed else None, now):
-                await self._act(task, goal, pull, decision, result)
+                await self._act(task, goal, pull, decision, result, facts)
         await asyncio.to_thread(_forget, [task["id"] for task in found])
         return result
 
@@ -523,12 +523,14 @@ class Supervisor:
                 ended_outside=ended_outside,
                 over_ceiling=task.get("waiting_on") == "budget" and await asyncio.to_thread(over_ceiling, task),
                 clean_review=status == "review_unresolved" and (failures.of(task).clean_blocked or passed_head),
+                review_stands=passed_head,
                 reviews=seen.rounds,
                 clean_reviews=seen.clean,
                 findings_open=seen.findings_open,
                 number=int(getattr(pull, "number", 0) or 0),
                 **missing,
-                **(_check_facts(task) or self._stopped_facts(task, how)),
+                **_cause(task, stopped),
+                **self._stopped_facts(task, how),
                 **(await self._limit_facts(task, pull, limit) if limit is not None else {}),
             ),
             pull,
@@ -690,12 +692,13 @@ class Supervisor:
         return how
 
     def _stopped_facts(self, task: dict, how: str) -> dict[str, Any]:
-        """For a pull request with a check that stopped (mergeable checks_stopped): what the Task Manager read of it,
-        for its sentence (rules.Facts check_facts). Nothing for any other."""
+        """For a pull request with a check that stopped (mergeable checks_stopped), of a task whose review loop did not
+        end on one: what the Task Manager read of it, for its sentence (rules.Facts cause_facts). Nothing for any
+        other: a loop that ended on a check that stopped has the data its run recorded (_cause)."""
         cached = self._mergeable.get(task["id"])
-        if how != "checks_stopped" or cached is None:
+        if how != "checks_stopped" or cached is None or failures.check_stop(task):
             return {}
-        return {"check_facts": cached.stopped}
+        return {"cause_facts": cached.stopped}
 
     async def _base_moved(self, task: dict) -> bool:
         """Whether the task's repo's default branch has moved since the commit its last run started from (that
@@ -765,8 +768,17 @@ class Supervisor:
         self._mergeable.pop(task_id, None)
         self._pulls.pop(task_id, None)
 
-    async def _act(self, task: dict, goal: dict | None, pull: Any, decision: Decision, result: PassResult) -> None:
-        """Apply the remedy the decision names, and record the try in the ledger (ledger.py)."""
+    async def _act(
+        self,
+        task: dict,
+        goal: dict | None,
+        pull: Any,
+        decision: Decision,
+        result: PassResult,
+        facts: Facts | None = None,
+    ) -> None:
+        """Apply the remedy the decision names, and record the try in the ledger (ledger.py). facts: what the decision
+        was made from, which a remedy's words may name (remedies.Context)."""
         task_id = task["id"]
         try:
             remedy = registry.get(decision.action)
@@ -785,7 +797,7 @@ class Supervisor:
             "because": decision.reason,
         }
         try:
-            outcome = await remedy.apply(remedies.Context(task, goal, pull, decision, self))
+            outcome = await remedy.apply(remedies.Context(task, goal, pull, decision, self, facts))
         except (TaskApiError, CodeHostError, WorkflowUnreachable, ValueError) as err:
             result.errors.append(f"{task_id}: {decision.action}: {err}")
             await asyncio.to_thread(_acted, task_id, said.capped(str(err)))
@@ -872,14 +884,16 @@ def _due(decision: Decision, earlier: standing.Standing | None, now: datetime) -
 CHECK_FACTS = ("check", "check_stop", "reason", "limit_seconds", "usual_seconds", "step", "started")
 
 
-def _check_facts(task: dict) -> dict[str, Any]:
-    """For a review_unresolved task whose review loop ended on a check that stopped, where no failure was the work's:
-    its cause and the check's data as the run recorded it (rules.Facts check_cause and check_facts). Nothing for any
-    other task."""
-    cause = failures.check_stop(task)
-    if not cause:
+def _cause(task: dict, stopped: bool) -> dict[str, Any]:
+    """The cause a failed or review_unresolved task stopped on, read once for every rule (rules.Facts cause): what its
+    record names that the table knows (failures.of; for a review loop, failures.review_stop). For a review loop that
+    ended on a check that stopped, where no failure was the work's, the check's data as the run recorded it too
+    (rules.Facts cause_facts). Nothing for any other task."""
+    if not stopped:
         return {}
-    return {"check_cause": cause, "check_facts": _named_facts(task.get("reason_facts") or {})}
+    cause = failures.review_stop(task) if task.get("status") == "review_unresolved" else failures.of(task).cause
+    named = _named_facts(task.get("reason_facts") or {}) if cause in failures.CHECK_CAUSES else ()
+    return {"cause": cause, **({"cause_facts": named} if named else {})}
 
 
 def _named_facts(recorded: dict[str, Any]) -> tuple[tuple[str, Any], ...]:

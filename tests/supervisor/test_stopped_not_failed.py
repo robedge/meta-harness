@@ -38,7 +38,7 @@ def _words(decision: rules.Decision) -> str:
 @pytest.mark.parametrize("auto_merge", [True, False])
 @pytest.mark.parametrize("autonomy", ["standard", "full", "yolo"])
 def test_a_ready_tasks_stopped_check_sends_it_back_to_review_at_every_level(auto_merge, autonomy):
-    decision = decide(_ready("checks_stopped", auto_merge, autonomy, check_facts=STOPPED_FACTS))
+    decision = decide(_ready("checks_stopped", auto_merge, autonomy, cause_facts=STOPPED_FACTS))
 
     assert (decision.owner, decision.action, decision.kind) == ("supervisor", "review", "merge_check_stopped")
     assert decision.situation == "merge_check_stopped"
@@ -50,7 +50,7 @@ def test_a_ready_tasks_stopped_check_sends_it_back_to_review_at_every_level(auto
 
 @pytest.mark.parametrize("auto_merge", [True, False])
 def test_a_goal_that_asks_first_is_offered_the_send_back_as_its_first_button(auto_merge):
-    asked = decide(_ready("checks_stopped", auto_merge, "ask", check_facts=STOPPED_FACTS))
+    asked = decide(_ready("checks_stopped", auto_merge, "ask", cause_facts=STOPPED_FACTS))
 
     assert (asked.owner, asked.kind, asked.moves[0]) == ("operator", "asked_first", "retry")
     assert asked.facts["does"] == "send it back through its review"
@@ -58,7 +58,7 @@ def test_a_goal_that_asks_first_is_offered_the_send_back_as_its_first_button(aut
 
 @pytest.mark.parametrize("auto_merge", [True, False])
 def test_with_no_drives_left_a_person_is_asked_with_retry_first(auto_merge):
-    spent = decide(_ready("checks_stopped", auto_merge, drives_left=False, check_facts=STOPPED_FACTS))
+    spent = decide(_ready("checks_stopped", auto_merge, drives_left=False, cause_facts=STOPPED_FACTS))
 
     assert (spent.owner, spent.situation, spent.kind) == (
         "operator",
@@ -78,7 +78,7 @@ def test_with_no_drives_left_a_person_is_asked_with_retry_first(auto_merge):
 def test_a_task_whose_goal_does_not_run_has_a_person_asked_with_retry_first():
     for goal in ("none", "completed"):
         ready = decide(
-            Facts("ready", pull="open", goal=goal, mergeable="checks_stopped", number=12, check_facts=STOPPED_FACTS)
+            Facts("ready", pull="open", goal=goal, mergeable="checks_stopped", number=12, cause_facts=STOPPED_FACTS)
         )
         assert (ready.owner, ready.situation, ready.kind) == ("operator", "ready", "ready_check_stopped")
         assert ready.moves == ("retry", "merge", "open_pull_request")
@@ -89,7 +89,7 @@ def test_a_task_whose_goal_does_not_run_has_a_person_asked_with_retry_first():
 @pytest.mark.parametrize("auto_merge", [True, False])
 @pytest.mark.parametrize("autonomy", LEVELS)
 def test_a_stopped_check_waits_for_github_actions_while_it_is_down(auto_merge, autonomy):
-    down = decide(_ready("checks_stopped", auto_merge, autonomy, actions_down=True, check_facts=STOPPED_FACTS))
+    down = decide(_ready("checks_stopped", auto_merge, autonomy, actions_down=True, cause_facts=STOPPED_FACTS))
 
     assert (down.owner, down.situation, down.system) == ("outside", "waits_on_outside", "github_actions")
     assert (down.action, down.ask, down.moves) == ("wait", "", ()), "nothing starts into the outage"

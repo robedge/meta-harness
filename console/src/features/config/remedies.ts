@@ -36,19 +36,24 @@ export const REMEDIES: Remedy[] = [
     off: "When a problem outside a task stops it, the task waits for you. Muxxy still reruns a task that stopped because Muxxy restarted, such as for a deploy.",
     on: () => "When a problem outside a task stops it, Muxxy runs the task again. Each retry waits longer than the last. When the retries run out, the task waits for you.",
   },
+  // A stronger model runs only for a failure that is the work's own, by its cause (supervisor/failures.py): a failure
+  // only a person can fix goes to the person.
   {
     name: "retry_stronger",
     label: "Retry on a stronger model",
-    tip: "How many times a task that could not finish runs again on a stronger model.",
-    off: "Off: a task that could not finish its work waits for you",
-    on: (n) => `Muxxy runs a task that could not finish its work again on the complex tier, up to ${times(n)}. Then the task waits for you.`,
+    tip: "How many times a task runs again on a stronger model when its work could not finish or changed nothing.",
+    off: "Off: a task whose work could not finish or changed nothing waits for you",
+    on: (n) => `When a task's work could not finish or changed nothing, Muxxy runs the task again on the complex tier, up to ${times(n)}. Then the task waits for you. A failure only you can fix, such as a spend limit, comes to you at once. So does a full disk.`,
   },
+  // Run for a review that still has findings after its fixes, and for checks that still fail after a fix round that
+  // changed nothing (said.py review_unresolved_fix_again and checks_still_fail_fix_again). Its fix runs are on the
+  // complex tier (supervisor/remedies/stronger.py).
   {
     name: "fix_again",
     label: "Another set of fix rounds",
-    tip: "How many more sets of fix rounds a pull request gets when review findings remain.",
-    off: "Off: a pull request that still has review findings after its fix rounds waits for you",
-    on: (n) => `When review findings remain after a pull request's fix rounds, Muxxy runs another set on the complex tier, at most ${times(n)}. Then the pull request waits for you.`,
+    tip: "How many more sets of fix rounds a pull request gets on a stronger model when its fixes did not get it to pass.",
+    off: "Off: a pull request waits for you when review findings remain after its fixes, or a fix round changed nothing and its checks still fail",
+    on: (n) => `Muxxy runs another set of fix rounds on the complex tier, at most ${times(n)}. It does this when a review still has findings after the fixes, or the checks still fail after a fix round that changed nothing. Then the pull request waits for you.`,
   },
   {
     name: "raise_limit",
@@ -64,12 +69,14 @@ export const REMEDIES: Remedy[] = [
     off: "Off: an issue too large for one pull request waits for you to split it or run it as one",
     on: (n) => `The planner splits an issue too large for one pull request into smaller issues, up to ${n} tr${n === 1 ? "y" : "ies"}. Then the issue waits for you.`,
   },
+  // One setting for a failed check's run again and a stopped check's start (run_service/checks_again.py): a pull
+  // request's failed check runs again once for the task, the default branch's up to the number.
   {
     name: "rerun_checks",
-    label: "Re-run failed checks",
-    tip: "How many times Muxxy re-runs failed checks before it starts a fix run.",
-    off: "Off: a fix run starts as soon as a check fails",
-    on: (n) => `Muxxy re-runs a pull request's failed GitHub Actions jobs ${times(n)} before it starts a fix run. A job that failed by chance then costs no fix run.`,
+    label: "Run checks again",
+    tip: "How many times Muxxy runs a failed check again before a fix run. A check that stopped before it finished starts again once at each commit. 0 turns both off.",
+    off: "Off: a failed check goes straight to a fix run, and a check that stopped does not start again",
+    on: (n) => `Muxxy runs a failed GitHub Actions check again before it starts a fix run, since a check can fail by chance. A pull request's check runs again once, and again after you retry the task. A check on the default branch runs again up to ${times(n)}. A check that stopped before it finished starts again once at each commit.`,
   },
   {
     name: "start_over",

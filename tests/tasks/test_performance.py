@@ -191,3 +191,23 @@ def test_a_run_keeps_the_kind_its_prompt_names():
         ("r-3", ""),
         ("r-2", "review"),
     ]
+
+
+def test_a_check_that_stopped_counts_as_no_failed_check_in_a_tasks_record():
+    """A check that stopped before it finished, such as at its time limit, says nothing about the change: the
+    record keeps the checks the task last passed or failed, and a stop beside a failure leaves the failure."""
+    stopped = {"head_sha": "b", "state": "stopped", "failed": [], "stopped": [{"name": "web", "stop": "time_limit"}]}
+    recorded = _events(
+        *_run("t-1", "r-1", "standard", "1.00", 3, 2),
+        ("t-1", None, "pull_request_opened", {"pr_url": "u", "branch": "b"}, 2),
+        ("t-1", None, "pull_request_checks", {"head_sha": "a", "state": "passed"}, 2),
+        ("t-1", None, "pull_request_checks", stopped, 1),
+        *_run("t-2", "r-2", "standard", "1.00", 3, 2),
+        ("t-2", None, "pull_request_checks", stopped, 2),
+        *_run("t-3", "r-3", "standard", "1.00", 3, 2),
+        ("t-3", None, "pull_request_checks", {**stopped, "state": "failed", "failed": ["tests"]}, 2),
+    )
+
+    found = performance.per_task(recorded)
+
+    assert (found["t-1"]["checks"], found["t-2"]["checks"], found["t-3"]["checks"]) == (True, None, False)

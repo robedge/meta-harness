@@ -65,7 +65,7 @@ export const NEED = {
   answer_plan: forNeed("answer_plan", "Answer the plan's question", "Opens the plan, where its question and the answers are.", opens((given) => `/goals/${goal(given)}/plan`)),
   accept_fix: forGoal("accept_fix", PLAN.accept_fix),
   merge: forTask("merge", TASK.merge),
-  merge_as_is: forTask("merge_as_is", TASK.merge, { label: "Merge as is", says: "Merges the task's pull request with its review's findings left open." }),
+  merge_as_is: forTask("merge_as_is", TASK.merge, { label: "Merge as is", says: "Merges the task's pull request as it is, with what its fix rounds left unfixed." }),
   retry: forTask("retry", TASK.retry, { says: "Runs the failed task again." }),
   open_task: forNeed("open_task", "Open the task", "Opens the task's page.", opens((given) => `/tasks/${task(given)}`)),
   show_issues: forNeed("show_issues", "Show the goal's issues", "Opens the goal at its issues.", opens((given) => `/goals/${goal(given)}?do=issues`)),
@@ -141,8 +141,11 @@ export function firstButton(asked: Needed): { command: Command; label: string } 
     case "raise_budget":
     case "raise_or_stop_watching":
       return named(NEED.raise_budget);
+    // A fix task only when a check is the code's to fix (fixable), as the need's own buttons show it. With neither,
+    // the checks have no page to run them from either (rerun and link come from the same pages), so the need's own
+    // page settles it.
     case "fix_base":
-      return named(asked.rerun ? NEED.rerun_base : NEED.fix_base);
+      return asked.rerun ? named(NEED.rerun_base) : asked.fixable === false ? null : named(NEED.fix_base);
     case "raise_check_limit":
       return named(NEED.raise_check_limit);
     case "fix_setting":

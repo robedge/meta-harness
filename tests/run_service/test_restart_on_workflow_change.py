@@ -144,12 +144,14 @@ async def test_a_stopped_check_on_a_branch_behind_the_bases_workflows_is_restart
     [row] = seen["ledger"].rows
     assert row["remedy"] == checks_again.RESTART and checks_again.restarted_at(row, HEAD)
     [restart] = _remedies(seen)
-    assert restart["because"] == f"{WEB} stopped on abc1234, and main has workflow changes this branch lacks"
-    assert (
-        restart["did"]
-        == "closed and reopened pull request #9, so its checks start from the workflow files main has now"
+    # One said.py kind words both halves, with the host's words for the stop; the commit stays in the finding.
+    assert restart["because"] == (
+        f"{WEB} stopped before finishing: the run was canceled, and main has workflow changes this branch lacks"
     )
-    assert restart["situation"] == "checks_stopped"
+    assert (
+        restart["did"] == "Muxxy closed and reopened pull request #9, so its checks start from the new workflow files"
+    )
+    assert restart["situation"] == "checks_stopped" and restart["checks"] == [WEB]
     # The restart was its start at this commit: the second stop goes to its owner.
     assert result.state == "stopped" and result.cause == "check_stopped" and result.stopped[0].started
 
@@ -179,7 +181,8 @@ async def test_a_failed_check_is_restarted_as_its_one_re_run_for_the_task(monkey
     assert seen["restarted"] == [9] and seen["rerun"] == []
     assert result.state == "failed" and [f.name for f in result.failed] == [WEB], "failed again: a fix run takes it"
     [restart] = _remedies(seen)
-    assert restart["situation"] == "checks_failed" and restart["next"] == activities.RERUN_NEXT
+    assert restart["situation"] == "checks_failed"
+    assert restart["because"] == f"{WEB} failed, and main has workflow changes this branch lacks"
 
     # The fix run's push: the check fails at the new commit. Its re-run for the task is used, so it goes straight to
     # a fix run, and the pull request is not closed and reopened again.
@@ -309,7 +312,7 @@ async def test_after_a_restart_an_old_stop_at_the_limit_and_a_new_pass_come_to_p
     assert result.state == "passed" and not result.stopped
     assert seen["restarted"] == [9] and seen["rerun"] == []
     [restart] = _remedies(seen)
-    assert restart["because"].startswith(f"{WEB} stopped at its 10-minute time limit on abc1234")
+    assert restart["because"].startswith(f"{WEB} stopped at its 10-minute time limit, and main has workflow")
 
 
 async def test_a_pull_request_check_is_restarted_and_a_push_check_beside_it_re_run_each_recorded_by_its_names(
@@ -324,7 +327,7 @@ async def test_a_pull_request_check_is_restarted_and_a_push_check_beside_it_re_r
     assert seen["restarted"] == [9] and seen["rerun"] == [8], "the reopen runs the pull request's; the push's re-runs"
     rows = {row["remedy"]: json.loads(row["finding"]) for row in seen["ledger"].rows}
     assert rows[checks_again.RESTART]["rerun"] == [WEB] and rows[checks_again.RERUN]["checks"] == [LINT]
-    assert [r["because"].split(" failed")[0] for r in _remedies(seen)] == [WEB, LINT]
+    assert [r["checks"] for r in _remedies(seen)] == [[WEB], [LINT]]
 
 
 async def test_only_push_checks_to_run_again_are_re_run_with_no_restart(monkeypatch):

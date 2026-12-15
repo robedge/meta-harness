@@ -539,7 +539,14 @@ def test_each_issue_shows_its_task_status_pull_request_state_and_checks():
     first = shown["github:o/r#1"]
     assert (first["task_status"], first["pr_state"]) == ("ready", "open")
     # A check that fails on the base too is named beside the pass, as the run's wait recorded it.
-    assert first["checks"] == {"head_sha": "h1", "state": "passed", "failed": [], "inherited": ["lint"], "stopped": []}
+    assert first["checks"] == {
+        "head_sha": "h1",
+        "state": "passed",
+        "failed": [],
+        "inherited": ["lint"],
+        "stopped": [],
+        "head": None,
+    }
     assert shown["github:o/r#2"]["checks"]["inherited"] == []
     assert (shown["github:o/r#2"]["pr_state"], shown["github:o/r#2"]["task_status"]) == ("merged", "closed")
     assert shown["github:o/r#3"]["pr_url"] is None and shown["github:o/r#3"]["checks"] is None
@@ -570,9 +577,38 @@ def test_each_issue_says_whose_words_its_pull_request_s_summary_is():
     assert "pull_request_summary" in progress.PR_EVENT_TYPES
 
 
+def test_an_issues_checks_say_stopped_and_replaced_from_either_version_of_the_record():
+    """A Board card's checks badge reads the newest record of its pull request's checks. Version 1 knew passed, failed
+    and none, and named every check that did not pass as failed. Version 2 tells a stop apart, and says when a newer
+    commit holds the checks (`head`), whose own record comes once they end: the card says so in the meantime."""
+    task = {"id": "t-1", "status": "running", "pr_url": "https://github.com/o/r/pull/9", "head_sha": "h2"}
+    pr = task["pr_url"]
+    old = _event(2, "t-1", "pull_request_checks", head_sha="h0", state="failed", failed=["tests"])
+    stopped = _event(
+        3, "t-1", "pull_request_checks", head_sha="h1", state="stopped", failed=[], stopped=[{"name": "web"}]
+    )
+    replaced = _event(4, "t-1", "pull_request_checks", head_sha="h1", state="replaced", failed=[], head="h2")
+    opened = _event(1, "t-1", "pull_request_opened", pr_url=pr)
+
+    def checks(*recorded: dict) -> dict:
+        return progress.pull_request_view(task, [opened, *recorded])["checks"]
+
+    assert checks(old) == {
+        "head_sha": "h0",
+        "state": "failed",
+        "failed": ["tests"],
+        "inherited": [],
+        "stopped": [],
+        "head": None,
+    }
+    assert (checks(old, stopped)["state"], checks(old, stopped)["stopped"]) == ("stopped", ["web"])
+    found = checks(old, stopped, replaced)
+    assert (found["state"], found["head_sha"], found["head"], found["stopped"]) == ("replaced", "h1", "h2", [])
+
+
 def test_an_open_pull_request_with_no_recorded_checks_is_pending_and_a_closed_one_says_so():
     task = {"id": "t-1", "status": "ready", "pr_url": "https://github.com/o/r/pull/9", "head_sha": "h0"}
-    pending = {"head_sha": "h0", "state": "pending", "failed": [], "inherited": [], "stopped": []}
+    pending = {"head_sha": "h0", "state": "pending", "failed": [], "inherited": [], "stopped": [], "head": None}
     assert progress.pull_request_view(task, [])["checks"] == pending
     closed = progress.pull_request_view(task, [_event(1, "t-1", "pull_request_closed", pr_url=task["pr_url"])])
     assert closed["pr_state"] == "closed" and closed["checks"] is None

@@ -58,6 +58,22 @@ suite("terminal lines", () => {
       .toBe("20:00:01 merge commit's checks passed: lint and e2e fail on the default branch too");
   });
 
+  it("names the checks that stopped, and says why in the server's words where Muxxy started one again", () => {
+    const stopped = { name: "Console web app", stop: "time_limit", reason: "The job has exceeded the maximum execution time of 10m0s", limit_seconds: 600 };
+    expect(describe(event("pull_request_checks", { head_sha: "d778a1925124", state: "stopped", failed: [], cause: "check_stopped", stopped: [stopped] }))?.text)
+      .toBe("20:00:01 checks stopped at d778a19: Console web app");
+    expect(describe(event("merge_checks", { state: "passed", failed: [], cause: "check_stopped", stopped: [stopped] }))?.text)
+      .toBe("20:00:01 merge commit's checks passed: Console web app stopped");
+    expect(describe(event("pull_request_checks", { head_sha: "d778a1925124", state: "replaced", failed: [], head: "e889b2036235" }))?.text)
+      .toBe("20:00:01 checks at d778a19 replaced: the checks of e889b20 decide");
+    // The wait's start, in the words of its said.py kind (checks_started).
+    const start = { situation: "checks_stopped", remedy: "start_checks", try: 1, of: 1, outcome: "started", because: "Console web app stopped at its 10-minute time limit", did: "Muxxy started it again", next: "If a check stops again, Muxxy tells you", checks: ["Console web app"] };
+    expect(describe(event("remedy_applied", start))?.text).toBe("20:00:01 Console web app stopped at its 10-minute time limit. Muxxy started it again.");
+    // The Task Manager's own remedies are not the terminal's.
+    expect(describe(event("remedy_applied", { ...start, remedy: "restart_checks" }, { actor: "supervisor" }))).toBeNull();
+    expect(describe(event("remedy_applied", { ...start, remedy: "review" }, { actor: "supervisor" }))).toBeNull();
+  });
+
   it("leaves out events a terminal does not show", () => {
     expect(describe(event("debug_ping", { n: 1 }))).toBeNull();
     expect(describe(event("turn_finished", { text: "" }))).toBeNull();

@@ -7,7 +7,7 @@ caller names none of the adapter's own.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +19,7 @@ from meta_harness import errors
 # for whose a check is read too (check_endings.py).
 from meta_harness.check_endings import (
     CANCELED as CANCELED,
+    ERRORED as ERRORED,
     FAILED as FAILED,
     LOST_RUNNER as LOST_RUNNER,
     NEEDS_ACTION as NEEDS_ACTION,
@@ -181,7 +182,8 @@ class CheckRun:
     actions_run: int | None = None
     # When it completed, as the code host says (ISO 8601); None while it runs or when the host does not say.
     completed_at: str | None = None
-    # Why a stopped check stopped: TIME_LIMIT, REPLACED, CANCELED, LOST_RUNNER, STALE, NOT_STARTED or NEEDS_ACTION.
+    # Why a stopped check stopped: TIME_LIMIT, REPLACED, CANCELED, LOST_RUNNER, STALE, NOT_STARTED, NEEDS_ACTION or
+    # ERRORED.
     # "" for a check that did not stop, and for one whose host gave a way of ending Muxxy does not know.
     stop: str = ""
     # The host's own words for the stop, such as "The job has exceeded the maximum execution time of 10m0s". "" when
@@ -198,6 +200,23 @@ class CheckRun:
     def succeeded(self) -> bool:
         """Whether it ran and succeeded: passed, and neither skipped nor neutral. What says a deploy deployed."""
         return self.ended == PASSED and not self.skipped and not self.neutral
+
+    @classmethod
+    def of_details(cls, check: Mapping[str, Any]) -> CheckRun:
+        """A check as CodeHost.check_details gives it, as check_runs gives the same run. A reader of what an operator
+        is shown of a commit's checks sums them with checks_state, so it counts them as every other reader does."""
+        return cls(
+            name=str(check["name"]),
+            status=str(check.get("status") or ""),
+            ended=check.get("ended"),
+            summary="",
+            completed_at=check.get("completed_at"),
+            stop=str(check.get("stop") or ""),
+            reason=str(check.get("reason") or ""),
+            limit_seconds=check.get("limit_seconds"),
+            skipped=bool(check.get("skipped")),
+            neutral=bool(check.get("neutral")),
+        )
 
 
 @dataclass(frozen=True)

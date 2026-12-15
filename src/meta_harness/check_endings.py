@@ -22,3 +22,6 @@ STALE = "stale"
 NOT_STARTED = "not_started"
 # It waits for a person to act on the code host.
 NEEDS_ACTION = "needs_action"
+# The system that runs it reported an error of its own, apart from the change failing it: a commit status of state
+# error. The code host cannot start it again.
+ERRORED = "errored"

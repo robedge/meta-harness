@@ -45,6 +45,13 @@ START = "start_checks"
 # A pull request closed and reopened to start its checks again, whoever did it (`restart`, and the Task Manager's
 # remedy of the same name). The task policy's remedies.restart_checks turns off the wait's and the Task Manager's.
 RESTART = "restart_checks"
+# The situation of a failed check's re-run made once more at a commit because a fix run asked only for it changed
+# nothing (run_service/shared.py ChecksRequest.again). Its row is a re-run (RERUN) whose finding is marked ONCE_MORE.
+UNCHANGED = "fix_changed_nothing"
+ONCE_MORE = "once_more"
+# The version of remedy_applied a run of checks again records: v2 names the checks it ran again (`record`). The Task
+# Manager's own remedies record v1.
+REMEDY_VERSION = 2
 
 
 @dataclass
@@ -54,8 +61,9 @@ class Earlier:
     commit in all (started_ever), and that count of a person's retries (retries, the task's person_retries). A
     restart counts as the re-run of each failed check and the start of each stopped check it names (`restart`), and
     restarted says one was made at this commit, by anyone. restarted_for: the base's workflow commits each restart
-    made at this commit started the checks with, as the wait's row names them (`restarted_for`). read: whether the
-    ledger was read; error: why it could not be."""
+    made at this commit started the checks with, as the wait's row names them (`restarted_for`). again: the failed
+    checks re-run once more at this commit since a person last retried the task, after a fix run changed nothing
+    (UNCHANGED), which each get once. read: whether the ledger was read; error: why it could not be."""
 
     rerun: set[str] = field(default_factory=set)
     started: set[str] = field(default_factory=set)
@@ -63,6 +71,7 @@ class Earlier:
     retries: int = 0
     restarted: bool = False
     restarted_for: set[str] = field(default_factory=set)
+    again: set[str] = field(default_factory=set)
     read: bool = False
     error: Exception | None = None
 
@@ -92,6 +101,8 @@ def earlier(task_id: str, sha: str) -> Earlier:
         now = said.get("retries") == retries
         if remedy == RERUN and now:
             found.rerun.update(_names(said, "checks"))
+            if said.get(ONCE_MORE) and said.get("commit") == sha:
+                found.again.update(_names(said, "checks"))
         elif remedy == START and said.get("commit") == sha:
             for name in _names(said, "checks"):
                 found.started_ever[name] = found.started_ever.get(name, 0) + 1
@@ -201,6 +212,7 @@ def of_run(
     starts: int = 0,
     startable: bool = True,
     usual_seconds: int | None = None,
+    again: bool = False,
 ) -> failures.CheckFailure:
     """failures.of_check's answer for a check that did not pass, as failures.unpassed or the code host gave it, with
     what the caller counted of it (the keywords are of_check's)."""
@@ -215,6 +227,7 @@ def of_run(
         startable=startable,
         limit_seconds=run.limit_seconds,
         usual_seconds=usual_seconds,
+        again=again,
     )
 
 
@@ -405,7 +418,9 @@ async def record(
     goal_id: str | None = None,
     timeline: bool = True,
 ) -> Exception | None:
-    """One run of checks again in the ledger and on the task's timeline. most: the remedy's tries, None for no limit.
+    """One run of checks again in the ledger and on the task's timeline. names: the checks run again, which the event
+    names as data (`checks`, remedy_applied v2): Repo health counts re-runs by them, and the words (because, did,
+    next_step, from a said.py kind) never have to be read for them. most: the remedy's tries, None for no limit.
     finding: what the ledger keeps to count it by (earlier), an object, or a plain head commit as a restart's row
     kept it before (restart_head). apart: what else tells this event from another of its remedy at the commit;
     retries, the person's retries it counts against, does too. goal_id: the task's goal. timeline: whether the
@@ -440,8 +455,10 @@ async def record(
     payload = {k: row[k] for k in ("situation", "remedy", "try", "outcome", "because", "did", "next")}
     events.emit(
         "remedy_applied",
-        {**payload, "of": most},
+        {**payload, "of": most, "checks": list(names)},
         task_id=task_id,
         event_id=events.stable_id(task_id, remedy, sha, *apart, since=retries),
+        # The version that names the checks run again (events/types.py).
+        schema_version=REMEDY_VERSION,
     )
     return failed

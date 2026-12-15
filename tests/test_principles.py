@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 import pytest
+from source_strings import strings
 
 from meta_harness import outside, said
 from meta_harness.planner import actions
@@ -56,8 +57,10 @@ FLIPS: dict[str, tuple] = {
     "missing_checks": ((), ("lint", "test")),
     "restart_retries": (0, 2),
     "head": ("", "0123456789abcdef"),
-    # A review loop that ended on a pull request's check that stopped, where no failure was the work's.
-    "check_cause": ("", *failures.CHECK_CAUSES),
+    # The cause a failed task or a review loop stopped on: every cause the table knows, and none it knows.
+    "cause": ("", *failures.CAUSES),
+    # What its card diagnosed, which a stop's sentence says: none, and one with a sentence of its own (said.py STOPS).
+    "diagnosis": ("", "spend_limit"),
     # For one whose check's time limit is too low: the open issue that raises the repo's limit, and the default
     # branch's workflow commits its pull request does not stand on.
     "limit_issue": ("", "o/r#9"),
@@ -177,23 +180,15 @@ def _kinds_in(path: Path, call: str) -> set[str]:
         if not isinstance(node, ast.Call):
             continue
         name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
-        args = [k.value for k in node.keywords if k.arg == "kind"] if name in (call, "replace", "_start_over") else []
+        kinds_at = (call, "replace", "_start_over", "_ask_after_stop")
+        args = [k.value for k in node.keywords if k.arg == "kind"] if name in kinds_at else []
         if name == "_because" and node.args:
             args.append(node.args[0])
         if name == "_start_over" and len(node.args) > 2:
             args.append(node.args[2])
         for arg in args:
-            found |= _strings(arg)
+            found |= strings(arg)
     return found
-
-
-def _strings(expr: ast.expr) -> set[str]:
-    """The strings an expression can be: a literal, or either side of a conditional."""
-    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
-        return {expr.value}
-    if isinstance(expr, ast.IfExp):
-        return _strings(expr.body) | _strings(expr.orelse)
-    return set()
 
 
 def test_every_status_a_workflow_writes_and_every_decision_names_its_kind():
@@ -310,9 +305,11 @@ def test_p1_every_run_status_says_what_comes_next():
 def _obvious(facts: Facts) -> str:
     """The obvious step principle 4 names that these facts call for, with its tries left; empty for none."""
     parked = facts.status in ("ready", "review_unresolved") and facts.pull == "open"
-    # A review loop that ended on a check that stopped is decided by its cause before a conflict (rules._parked): no
-    # model is sent for a failure that is not the work's, so a person is asked.
-    parked = parked and not (facts.status == "review_unresolved" and facts.check_cause)
+    # A review loop that ended on a check that stopped, or on a cause only a person lifts, is decided by its cause
+    # before a conflict (rules._parked): no model is sent for a failure that is not the work's, nor a run that would
+    # stop the same way.
+    by_cause = facts.cause in (*failures.CHECK_CAUSES, *failures.PERSON_LIFTS)
+    parked = parked and not (facts.status == "review_unresolved" and by_cause)
     clear = not (facts.permission or facts.held_for_operator or facts.unreviewed or facts.security_refused)
     if parked and clear and facts.goal in rules.SWEPT and facts.drives_left:
         merges = facts.auto_merge or facts.status == "review_unresolved"
@@ -331,12 +328,19 @@ def _obvious(facts: Facts) -> str:
     if failed and facts.unmerged:
         # A run that needs a change not merged yet: a new run stops the same way until the default branch moves.
         return "system_retry" if facts.base_moved and facts.drives_left and facts.retry_left else ""
-    if failed and facts.failure == "transient" and facts.drives_left and not facts.failed_long_ago and retries:
-        return "system_retry"
     if failed and facts.after_outside:
         return "system_retry"
-    if failed and facts.failure == "permanent" and facts.stronger_left and not facts.failed_long_ago:
-        return "" if facts.after_outside else "stronger"
+    # A failed task's cause the table knows decides first (rules._failed). One that is not the work's, and no wait's,
+    # is asked of a person, and a wait for the repo's time limit is the planner's: no obvious step is Muxxy's. A
+    # stronger model is sent only a failure that is the work's.
+    serves = failures.stronger_serves(facts.cause)
+    if facts.cause == failures.CHECK_LIMIT_LOW or not (serves or failures.CAUSES[facts.cause].lift == failures.WAIT):
+        failed = False
+    if failed and facts.failure == "transient" and facts.drives_left and not facts.failed_long_ago and retries:
+        return "system_retry"
+    stronger = facts.stronger_left and serves
+    if failed and facts.failure == "permanent" and stronger and not facts.failed_long_ago:
+        return "stronger"
     return ""
 
 

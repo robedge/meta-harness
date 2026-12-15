@@ -1,9 +1,11 @@
 """Each repo's health, as the console's Repos page reads it (planner/repo_health.py)."""
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from psycopg.types.json import Jsonb
 
 from meta_harness import db, kept
 import meta_harness.planner.service  # noqa: F401 - loads the planner's modules in an order with no import cycle
@@ -11,6 +13,7 @@ from meta_harness.planner import repo_health, repos
 from meta_harness import code_hosts
 import checks_said
 
+from .test_base_fix_host import LOST, ROOMY
 from .test_planner import OPERATOR, migrated  # noqa: F401
 from .test_planning import _feature
 from .test_planning import world  # noqa: F401
@@ -40,6 +43,7 @@ def named(monkeypatch):
     yield red, green
     with db.connect(autocommit=True) as conn:
         conn.execute("DELETE FROM planner.base_fix WHERE repo = ANY(%s)", ([red.lower(), green.lower()],))
+        conn.execute("DELETE FROM run_service.base_repair WHERE repo = ANY(%s)", ([red.lower(), green.lower()],))
 
 
 def _health(client, *names: str) -> dict[str, dict]:
@@ -124,6 +128,9 @@ def test_checks_rerun_by_chance_and_the_last_change_that_went_live_are_counted_f
     )
     events.emit("remedy_applied", rerun, task_id="t-1", time_utc=(now - timedelta(days=9)).isoformat())
     events.emit("remedy_applied", {"remedy": "stronger", "because": "tests failed on 0000000"}, task_id="t-1")
+    # A re-run recorded since its checks are data (remedy_applied v2): counted by its names, whatever its words say.
+    v2 = {"remedy": "rerun_checks", "because": "lint failed", "checks": ["lint"]}
+    events.emit("remedy_applied", v2, task_id="t-1", time_utc=now.isoformat())
     events.emit(
         "merge_checks",
         {"state": "passed", "deploy_check": "deploy", "live": True},
@@ -134,7 +141,7 @@ def test_checks_rerun_by_chance_and_the_last_change_that_went_live_are_counted_f
 
     found = _health(client, green)[green]
 
-    assert found["reruns"] == [{"check": "lint", "times": 1}, {"check": "tests", "times": 2}], "the last seven days"
+    assert found["reruns"] == [{"check": "lint", "times": 2}, {"check": "tests", "times": 2}], "the last seven days"
     assert (found["live"]["task_id"], found["live"]["title"], found["live"]["deploy_check"]) == (
         "t-1",
         "Add the answer field",
@@ -238,6 +245,31 @@ def test_the_last_deploy_is_read_from_the_default_branchs_checks_whoever_merged(
         "title": "fix/plain-text: every screen says what it shows (#773)",
     }
     assert found[green]["deployed"] is None, "its deploy job did not run on the newest commit"
+
+
+def test_a_deploy_that_stopped_is_no_failed_one(world, named, monkeypatch):  # noqa: F811
+    """GitHub stopped the deploy at its time limit: it did not finish, and no step of it failed."""
+    client, _, _, _ = world
+    red, green = named
+    limit = "The job has exceeded the maximum execution time of 10m0s"
+
+    async def check_details(repo, ref):
+        deploy = {"name": "deploy to Google Cloud", "seconds": 600, **checks_said.of("completed", "cancelled", [limit])}
+        return [{"name": "tests", "seconds": 300, **checks_said.of("completed", "success")}, deploy]
+
+    async def head_commit(repo):
+        return {"sha": "8eab9b4c0ffee", "title": "a change"}
+
+    async def ran_before_merging(repo, names, passed=False):
+        # Its usual time comes from a run that passed before a merge, and none did.
+        return []
+
+    monkeypatch.setattr(code_hosts.GitHub, "check_details", staticmethod(check_details))
+    monkeypatch.setattr(code_hosts.GitHub, "head_commit", staticmethod(head_commit))
+    monkeypatch.setattr(code_hosts.GitHub, "ran_before_merging", staticmethod(ran_before_merging))
+    _feature(client, repos=[red], statement="Add CSV export")
+
+    assert _health(client, red, green)[red]["deployed"]["state"] == "stopped"
 
 
 def test_a_running_deploy_is_found_by_name_and_shown_running(world, named, monkeypatch):  # noqa: F811
@@ -503,3 +535,122 @@ def test_a_repos_checks_and_last_deploy_show_only_to_a_caller_whose_access_reach
         kept.drop("repo")
         assert row("ana@example.com", "user")["usual_seconds"] == 300
     kept.reset()
+
+
+# What the default branch's repair keeps of checks that did not pass (base_repair._evidence): a failure of the code, a
+# stop on a lost runner that a person is asked about, a stop at a time limit that is too low, and a stop at a time
+# limit of four times the usual time, which the code most likely makes hang.
+FAILED = {"name": "tests", "output": "boom", "url": "", "whose": "work", "next": "fix_run", "cause": ""}
+LOST_E2E = {"name": "e2e", "output": "", "url": "", **LOST}
+LOW = {
+    **LOST_E2E,
+    "name": "console",
+    "whose": "setting",
+    "next": "limit_too_low",
+    "cause": "check_limit_low",
+    "stop": "time_limit",
+    "reason": "",
+    "limit_seconds": 600,
+    "usual_seconds": 500,
+}
+HANG = {"name": "e2e", "output": "", "url": "", **ROOMY}
+
+
+def _kept(*checks: dict) -> dict:
+    """The repair row of a default branch whose checks did not pass, as base_repair.current reads it."""
+    return {"state": "failed", "commit_sha": "c1", "goal_id": "", "checks": list(checks)}
+
+
+def test_a_default_branch_whose_checks_all_stopped_is_not_failing_and_lists_them_as_stopped():
+    base = repo_health._with_host(None, _kept(LOST_E2E, LOW))
+
+    assert (base["state"], base["failing"]) == ("stopped", [])
+    assert base["stopped"] == [
+        {"command": "e2e", "said": "Stopped before finishing: the runner lost communication with the server."},
+        {"command": "console", "said": "Stopped at its 10-minute time limit."},
+    ]
+
+
+def test_a_failure_beside_a_stop_fails_the_default_branch_and_each_is_listed_apart():
+    sandbox = {"checks": [], "failing": ["npm test"], "stopped": [], "goal_id": "g-1", "state": "failing"}
+
+    base = repo_health._with_host(sandbox, _kept(FAILED, LOST_E2E))
+
+    assert (base["state"], base["failing"]) == ("failing", ["npm test", "tests"])
+    assert [check["command"] for check in base["stopped"]] == ["e2e"]
+    assert [check["command"] for check in base["checks"]] == ["tests", "e2e"], "each check is still listed"
+
+
+def test_a_stop_the_code_makes_and_a_row_kept_before_stops_were_told_apart_read_as_failing():
+    """A check that stopped at a roomy time limit is the code's to fix, as the needs list says (base_said). A row kept
+    before what of_check said was kept reads as the failure it was then (base_repair.for_fix_run)."""
+    hang = repo_health._with_host(None, _kept(HANG))
+    old = repo_health._with_host(None, _kept({"name": "tests", "output": "boom", "url": ""}))
+
+    assert (hang["state"], hang["failing"], hang["stopped"]) == ("failing", ["e2e"], [])
+    assert (old["state"], old["failing"], old["stopped"]) == ("failing", ["tests"], [])
+
+
+def _repair(repo: str, goal: dict, *checks: dict) -> None:
+    """The default branch's repair row: its checks did not pass on its newest commit after Muxxy ran them again."""
+    with db.connect(autocommit=True) as conn:
+        conn.execute(
+            "INSERT INTO run_service.base_repair (repo, commit_sha, base, state, checks, goal_id, looked_at) "
+            "VALUES (%s, 'c1', 'main', 'failed', %s, %s, clock_timestamp())",
+            (repo.lower(), Jsonb(list(checks)), goal["id"]),
+        )
+
+
+@pytest.mark.parametrize(
+    ("checks", "failing", "stopped", "said"),
+    [
+        (
+            (FAILED, LOST_E2E),
+            ["tests"],
+            ["e2e"],
+            "fails 1 GitHub check (tests), and rerunning did not help. E2e stopped",
+        ),
+        ((LOST_E2E,), [], ["e2e"], "default branch, e2e stopped twice before it finished"),
+    ],
+)
+def test_the_needs_list_and_the_repos_page_read_one_rule_for_which_checks_failed_and_which_stopped(
+    world,  # noqa: F811
+    named,
+    monkeypatch,
+    checks,
+    failing,
+    stopped,
+    said,
+):
+    from meta_harness.planner import actions, base_fix
+    from meta_harness.run_service import base_repair
+
+    client, events, tracker, tasks = world
+    red, _ = named
+    goal = client.get(f"/v1/goals/{_feature(client, repos=[red], autonomy='ask')['id']}", headers=OPERATOR).json()
+    before = client.get("/v1/repos/health", headers=OPERATOR).json()["failing"]
+    _repair(red, goal, *checks)
+    kept.drop("repo")  # what an event that changes a repo's base does
+    asked = []
+    split = base_repair.failed_and_stopped
+
+    def told(found: list[dict]) -> tuple[list[dict], list[dict]]:
+        asked.append([str(check.get("command") or check.get("name")) for check in found])
+        return split(found)
+
+    monkeypatch.setattr(base_repair, "failed_and_stopped", told)
+
+    asyncio.run(base_fix.look(goal, tracker, events, [], tasks))
+    [need] = actions.for_bases(base_fix.needs_asking(goal))
+    found = client.get("/v1/repos/health", headers=OPERATOR).json()
+    [repo] = [r for r in found["repos"] if r["repo"] == red]
+
+    names = [check["name"] for check in checks]
+    assert asked == [names, names], "the needs list and the Repos page each ask the one rule of the same checks"
+    assert said in need["what"]
+    assert (repo["base"]["failing"], [check["command"] for check in repo["base"]["stopped"]]) == (failing, stopped)
+    assert repo["base"]["state"] == ("failing" if failing else "stopped")
+    assert found["failing"] == before + (1 if failing else 0), (
+        "a default branch whose checks only stopped is not counted"
+    )
+    assert (repo["fix"] is None) == (not failing), "only a failure is offered a fix"

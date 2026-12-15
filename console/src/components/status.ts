@@ -29,7 +29,7 @@ export const STATUSES: Record<string, StatusWords> = {
   waits_outside: { label: "Waiting on a service", color: "gray", meaning: "A service outside Muxxy is down, and this waits for it. It goes on when the service is back." },
   needs_you: { label: "Needs you", color: "orange", meaning: "It waits for a decision. Its page says what to do." },
   ready: { label: "Ready to merge", color: "teal", meaning: "Its review found nothing to fix, and its pull request is ready to merge." },
-  review_unresolved: { label: "Review unresolved", color: "orange", meaning: "Its review found problems that the fix runs did not solve. A person needs to decide what happens next." },
+  review_unresolved: { label: "Review unresolved", color: "orange", meaning: "Its review loop stopped before the pull request merged. Its page says why and what to do next." },
   closed: { label: "Done", color: "green", meaning: "Its work is finished: its pull request merged, or it was marked done." },
   failed: { label: "Failed", color: "red", meaning: "Its runs ended without finishing the work. Its page says why and what to do." },
   canceled: { label: "Canceled", color: "dark", meaning: "It was stopped, or its goal or issue ended." },

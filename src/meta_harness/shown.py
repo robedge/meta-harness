@@ -89,6 +89,7 @@ WAITING_KINDS = (
     "merge_checks_waiting",
     "waiting_for_base",
     "back_to_review",
+    "back_to_checks",
     "conflict_resolved",
     "attempts_to_pick",
 )

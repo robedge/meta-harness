@@ -111,6 +111,72 @@ def test_an_issue_an_outside_system_holds_is_never_asked_about_nor_stopped_and_o
     assert _place([marked])["github:o/r#3"]["held_by_system"] == "github_api"
 
 
+def test_a_task_waiting_for_its_repos_time_limit_is_placed_as_held_work_and_says_what_it_waits_for():
+    """A check stopped at a time limit too low for it: the limit is the repo's, Muxxy holds the task and sends it back
+    itself once the limit is raised (supervisor/rules.py _limit_low). Its card is no stopped one: it sits where its
+    pull request is, as work an outside system holds does, and says what it waits for in the Task Manager's words."""
+    facts = {"check": ["console web app"], "check_stop": "time_limit", "limit_seconds": 600, "usual_seconds": 480}
+    row = _row(task_id="t1", task_status="review_unresolved", pr_url=PR, pr_state="open")
+    waits = "Muxxy waits for VL-9, which raises the limit, then runs the check again."
+    task = _task(
+        "t1",
+        "review_unresolved",
+        "planner",
+        pr_url=PR,
+        reason_kind="check_limit_low",
+        reason_facts=facts,
+        said={"text": "The limit is too low. Muxxy waits for the repo's time limit to be raised."},
+    )
+    task["standing"]["said"] = {"text": f"The limit is too low. {waits}"}
+
+    found = _place([row], [task])[row["ref"]]
+
+    assert (found["column"], found["held_by_system"]) == ("review", None)
+    assert (found["says"], found["says_shown"]) == (f"The limit is too low. {waits}", True)
+    # Before the Task Manager has looked since its status changed, the task's own status sentence says it.
+    task["status_changed_at"], task["standing"]["checked_at"] = "2026-12-15T10:00:00+00:00", "2026-12-15T09:00:00+00:00"
+    assert _place([row], [task])[row["ref"]]["says"] == task["said"]["text"]
+    # Once its goal is canceled nothing more is done for it: it stopped, and the card says how.
+    ended = {**task, "standing": {"owner": "planner", "situation": "goal_ended", "said": task["standing"]["said"]}}
+    assert _place([row], [ended])[row["ref"]]["column"] == "stopped"
+    # A check that stopped for another reason waits for a person, and is a stopped card that says so.
+    asks = {**task, "reason_kind": "check_stopped", "standing": {"owner": "operator", "situation": "x"}}
+    stopped = _place([row], [asks])[row["ref"]]
+    assert (stopped["column"], stopped["says"], stopped["says_shown"]) == ("stopped", "A check stopped", True)
+
+
+def test_a_card_shows_its_line_only_when_the_line_adds_to_its_status():
+    """The console drew a card's line only when its words began "Checks failed" or "Waits on ... needs you": the rest
+    repeat the status badge. The planner says which, so no page matches words."""
+    failing = _row(
+        "github:o/r#1",
+        task_id="t1",
+        task_status="running",
+        pr_url=PR,
+        pr_state="open",
+        checks={"state": "failed", "failed": ["lint"]},
+    )
+    waiting = _row("github:o/r#2", task_id="t2", task_status="blocked", depends_on=["github:o/r#3"])
+    asked = _row("github:o/r#3", task_id="t3", task_status="failed")
+    running = _row("github:o/r#4", task_id="t4", task_status="running")
+    need = {"ref": "", "task_id": "t3", "action": "retry", "asks": "Retry", "what": "It failed."}
+    tasks = [
+        _task("t1", "running", pr_url=PR),
+        _task("t2", "blocked"),
+        _task("t3", "failed", "operator"),
+        _task("t4", "running"),
+    ]
+
+    found = _place([failing, waiting, asked, running], tasks, [need])
+
+    assert [(found[ref]["says"], found[ref]["says_shown"]) for ref in found] == [
+        ("Checks failed", True),
+        ("Waits on o/r#3, which needs you", True),
+        ("Needs you: Retry", False),
+        ("Running now", False),
+    ]
+
+
 def test_an_issue_held_for_the_github_permission_is_in_needs_attention_while_that_need_names_it():
     """The one need for the GitHub permission names the issues it holds, which ask nothing of their own
     (actions.for_scopes). The Board matched a need by its ref or its task only, so they left Needs attention."""

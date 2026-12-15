@@ -200,7 +200,7 @@ test("a remedy set in the policy shows as set, and one that is on or off reads a
   expect((screen.getByRole("switch", { name: "Retry a failed task" }) as HTMLInputElement).checked).toBe(false);
   expect((screen.getByRole("switch", { name: "Restart a pull request's checks" }) as HTMLInputElement).checked).toBe(true);
   expect(screen.getByText(/on the complex tier, up to 2 times/)).toBeTruthy();
-  expect(screen.getByText("Off: a pull request that still has review findings after its fix rounds waits for you")).toBeTruthy();
+  expect(screen.getByText("Off: a pull request waits for you when review findings remain after its fixes, or a fix round changed nothing and its checks still fail")).toBeTruthy();
 });
 
 test("a refused save's reason about a remedy shows in that remedy's row", () => {

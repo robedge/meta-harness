@@ -17,10 +17,16 @@ Columns:
     stopped     its task failed or was canceled, or the goal set it aside, and nobody is asked about it
 
 An issue an outside system holds (`held_by_system`) is never in attention or stopped, and offers nothing: it
-goes on once that system is back.
+goes on once that system is back. Neither is one whose task Muxxy holds for something it watches and sends back
+itself (actions.held_by_muxxy): its card says what it waits for.
+
+A card shows its line (`says`) under its status only when the line adds to that status (`says_shown`): what Muxxy
+does about failed checks, a check that stopped, what a held task waits for, an issue it waits on that needs you.
+Every other line repeats the status, and a graph node shows it in its place.
 """
 
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from meta_harness import outside, shown
@@ -29,7 +35,7 @@ from meta_harness.planner import actions as all_actions
 from meta_harness.planner import needs as all_needs
 from meta_harness.planner import goal_moves, splits
 from meta_harness.run_service.shared import ALREADY_DONE_REASON
-from meta_harness.supervisor import failures
+from meta_harness.supervisor import failures, moves
 
 # The Board's columns: a task's stage (shown.STAGES), and Needs attention for what the list of needs asks about.
 COLUMNS = (shown.QUEUED, shown.RUNNING, shown.REVIEW, shown.DONE, "attention", shown.STOPPED)
@@ -189,10 +195,12 @@ def column(
     held: str | None,
     needed: set[str] | None = None,
     paused: bool = False,
+    waits: bool = False,
 ) -> str:
     """The issue's column (COLUMNS). asked: the list of needs asks about it. held: the outside system holding it.
     needed: the refs the list of needs asks about, for a split issue's parts. paused: the goal is, so a task that
-    holds for the pause is Queued, never Running."""
+    holds for the pause is Queued, never Running. waits: Muxxy holds its task for something it watches
+    (actions.held_by_muxxy), which places it as work an outside system holds."""
     if asked and not held:
         return "attention"
     if row.get("state") != "closed" and row.get("pr_state") != "merged" and replaced(row):
@@ -200,10 +208,11 @@ def column(
     if finished(row):
         return "done"
     stage = row_stage(row)
-    if not held and (stage == shown.STOPPED or row.get("refused_reason") or _set_aside(row)):
+    watched = bool(held) or waits
+    if not watched and (stage == shown.STOPPED or row.get("refused_reason") or _set_aside(row)):
         return "stopped"
-    # A task an outside system holds may have failed while its pull request is still open: it is in review.
-    if stage == shown.REVIEW or (held and pull_request_open(row)):
+    # A task an outside system or Muxxy holds may have stopped while its pull request is still open: it is in review.
+    if stage == shown.REVIEW or (watched and pull_request_open(row)):
         return "review"
     if stage == shown.RUNNING and not (paused and row.get("task_reason_kind") == PAUSED_KIND):
         return "running"
@@ -228,6 +237,25 @@ PAUSED_KIND = "paused_with_goal"
 NOT_BUILT = "not_built"
 
 
+@dataclass(frozen=True)
+class Line:
+    """A card's and a graph node's line (says), and whether the card shows it under its status (`more`): only a line
+    that adds to the status does. The console decides nothing from the words."""
+
+    text: str
+    more: bool = False
+
+
+def waits_said(task: dict) -> str:
+    """What a task Muxxy holds waits for (actions.held_by_muxxy), in the words its page says it: the Task Manager's
+    sentence for its standing, else the task's own status sentence, while the Task Manager has not looked since the
+    task last changed."""
+    standing = task.get("standing") or {}
+    served = standing.get("said") if standing and not moves.behind(standing, task) else None
+    words = (served or task.get("said") or {}).get("text")
+    return str(words or plain_words.say(task.get("status_reason")).text)
+
+
 def says(
     row: dict,
     where: str,
@@ -240,13 +268,46 @@ def says(
     paused: bool = False,
     planned: bool = False,
 ) -> str:
+    """A card's and a graph node's line (line), without whether a card shows it."""
+    return line(row, where, by_ref, need, held, ended, task, needed, paused, planned).text
+
+
+def line(
+    row: dict,
+    where: str,
+    by_ref: dict[str, dict],
+    need: dict | None,
+    held: str | None,
+    ended: bool,
+    task: dict | None,
+    needed: set[str],
+    paused: bool = False,
+    planned: bool = False,
+) -> Line:
     """A card's and a graph node's line: where the issue stands, and what it waits for. needed: the refs the list
-    of needs asks about. An issue an outside system holds says that system's one sentence. paused: the goal is,
-    so a task that has not started, or holds for it, says so, and one whose coding run is finishing says that."""
+    of needs asks about. An issue an outside system holds says that system's one sentence, and one whose task Muxxy
+    holds says what it waits for. paused: the goal is, so a task that has not started, or holds for it, says so, and
+    one whose coding run is finishing says that."""
     if need and not held:
-        return f"Needs you: {need.get('asks') or need.get('what') or ''}"
+        return Line(f"Needs you: {need.get('asks') or need.get('what') or ''}")
     if held:
-        return outside.says(held)
+        return Line(outside.says(held))
+    if task and all_actions.held_by_muxxy(task):
+        return Line(waits_said(task), more=True)
+    return Line(*_where(row, where, by_ref, ended, task, needed, paused, planned))
+
+
+def _where(
+    row: dict,
+    where: str,
+    by_ref: dict[str, dict],
+    ended: bool,
+    task: dict | None,
+    needed: set[str],
+    paused: bool,
+    planned: bool,
+) -> tuple[str, bool]:
+    """The line of an issue nobody is asked about and nothing holds, and whether it adds to the card's status."""
     parts = len(row.get("split_into") or [])
     if replaced(row):
         state = (
@@ -256,51 +317,58 @@ def says(
             if where == "done" and row.get("pr_state") != "merged"
             else "open"
         )
-        return f"Split{f' into {parts}' if parts else ''}: {state}"
+        return f"Split{f' into {parts}' if parts else ''}: {state}", False
     if where == "done":
-        return "Done"
+        return "Done", False
     status = row.get("task_status")
     if where == "stopped" or ended:
         if status == "failed":
-            return "Left failed" if ended else "Failed"
+            return "Left failed" if ended else "Failed", False
         if status == "canceled":
-            return "Canceled"
+            return "Canceled", False
         if failures.check_stop(task or {}):
             # Its review loop ended on a check that stopped, before any review: no review is unresolved.
-            return "Left with a check stopped" if ended else "A check stopped"
+            return "Left with a check stopped" if ended else "A check stopped", True
+        if task and failures.review_passed(task):
+            # Its review passed at its pull request's current commit, and it waits for its merge.
+            return "Left with its review passed" if ended else "Review passed", False
+        if status == "review_unresolved" and task and not failures.left_findings(task):
+            # Its review loop stopped on another cause that left no review's findings, such as a review that gave no
+            # verdict: its card says which.
+            return "Left with its review stopped" if ended else "Review stopped", False
         if status == "review_unresolved":
-            return "Left with its review unresolved" if ended else "Review unresolved"
+            return "Left with its review unresolved" if ended else "Review unresolved", False
         if row.get("refused_reason"):
-            return "Not started, see why above"
+            return "Not started, see why above", False
         if ended:
-            return "Left unfinished" if row.get("task_id") else "Never started"
+            return "Left unfinished" if row.get("task_id") else "Never started", False
         if row.get("set_aside") and not row.get("task_id"):
-            return "Set aside"
+            return "Set aside", False
     waits_on = next((d for d in row.get("depends_on") or [] if d in by_ref and d in needed), None)
     if waits_on:
-        return f"Waits on {_short(waits_on)}, which needs you"
+        return f"Waits on {_short(waits_on)}, which needs you", True
     if planned and not row.get("task_id"):
-        return "Waits for Build this plan"
+        return "Waits for Build this plan", False
     if row.get("task_reason_kind") == PAUSED_KIND:
-        return "Paused with its goal: its work is kept"
+        return "Paused with its goal: its work is kept", False
     if paused and where == "running":
-        return "Pausing: its run stops after this step and keeps its work"
+        return "Pausing: its run stops after this step and keeps its work", False
     if paused and where == "queued":
-        return "Paused with its goal"
+        return "Paused with its goal", False
     if (row.get("checks") or {}).get("state") == "failed" and where in ("running", "review"):
         doing = _fixing_checks(task)
-        return f"Checks failed. Muxxy is {doing}" if doing else "Checks failed"
+        return f"Checks failed. Muxxy is {doing}" if doing else "Checks failed", True
     if where == "running":
-        return "Running now"
+        return "Running now", False
     if where == "review" and row.get("pr_state") == "merged":
-        return "Merged: waiting for the checks on the default branch"
+        return "Merged: waiting for the checks on the default branch", False
     if where == "review":
         url = row.get("pr_url") or ""
-        return f"In review: pull request #{url.rstrip('/').split('/')[-1]}" if url else "In review"
+        return f"In review: pull request #{url.rstrip('/').split('/')[-1]}" if url else "In review", False
     left = [d for d in row.get("depends_on") or [] if d in by_ref and by_ref[d].get("state") != "closed"]
     if left:
-        return f"Waits on {len(left)} {'issue' if len(left) == 1 else 'issues'} to its left"
-    return "Queued: waiting for its turn"
+        return f"Waits on {len(left)} {'issue' if len(left) == 1 else 'issues'} to its left", False
+    return "Queued: waiting for its turn", False
 
 
 def split_says(states: dict[str, list[str]], paused: bool = False) -> str:
@@ -429,7 +497,7 @@ def already_done(row: dict, task: dict | None) -> str | None:
 
 
 def place(goal: dict, rows: list[dict], tasks: list[dict], needs: list[dict]) -> list[dict]:
-    """Give each of the goal's issue rows (progress.issues_progress) its decisions: column, says, need_ref,
+    """Give each of the goal's issue rows (progress.issues_progress) its decisions: column, says, says_shown, need_ref,
     need_key, at_work, split_in_place, held_by_system, fixable, fix_note, remove_effect, set_aside_retry,
     set_aside_button, already_done and undo_split. needs:
     the goal's needs (needs.of_goal), so the Board's Needs attention and the list of needs are the same. A row
@@ -441,6 +509,12 @@ def place(goal: dict, rows: list[dict], tasks: list[dict], needs: list[dict]) ->
     paused = status_now == "paused"
     planned = goal_moves.planned_only(goal)
     held = {row["ref"]: held_by_system(row, by_id.get(row.get("task_id") or "")) for row in rows}
+    # The issues whose task Muxxy holds for something it watches, which no outside system holds.
+    watched = {
+        ref
+        for ref, task in ((row["ref"], by_id.get(row.get("task_id") or "")) for row in rows)
+        if task and not held[ref] and all_actions.held_by_muxxy(task)
+    }
 
     def need_of(row: dict) -> dict | None:
         """The need that asks about the row, by its ref or its task. A need that lifts the hold of each issue it
@@ -462,7 +536,7 @@ def place(goal: dict, rows: list[dict], tasks: list[dict], needs: list[dict]) ->
     for row in rows:
         task = by_id.get(row.get("task_id") or "")
         system = held[row["ref"]]
-        where = column(row, by_ref, asked[row["ref"]] is not None, system, needed, paused)
+        where = column(row, by_ref, asked[row["ref"]] is not None, system, needed, paused, row["ref"] in watched)
         if where == "attention":
             # The list of needs asks about it, as it does of what a goal that got nothing done set aside
             # (actions.py). So it is on the Board with its button, and is not listed again under Set aside:
@@ -474,12 +548,17 @@ def place(goal: dict, rows: list[dict], tasks: list[dict], needs: list[dict]) ->
         # The ref whose need this card offers: a split issue offers its part's.
         need_ref = states["needs"][0] if states and states["needs"] else None
         offered = asked[need_ref or row["ref"]]
+        said = (
+            Line(split_says(states, paused))
+            if states
+            else line(row, where, by_ref, asked[row["ref"]], system, ended, task, needed, paused, planned)
+        )
         row.update(
             {
                 "column": where,
-                "says": split_says(states, paused)
-                if states
-                else says(row, where, by_ref, asked[row["ref"]], system, ended, task, needed, paused, planned),
+                "says": said.text,
+                # Whether its card shows that line under its status: only when it adds to the status.
+                "says_shown": said.more,
                 "need_ref": need_ref,
                 # That need's key, the one the list serves (needs.key_of): a page finds the card's need by it, and
                 # keeps no rule of its own for which need asks about which issue.

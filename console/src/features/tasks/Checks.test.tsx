@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { MantineProvider } from "@mantine/core";
 import { afterEach, expect, test, vi } from "vitest";
 import { api, type MhEvent, type PullCheck, type PullChecks } from "../../api";
@@ -6,7 +6,7 @@ import { retriesOf } from "../../components/ReadFailed";
 import { READS_AGAIN } from "../../data";
 import { describe as terminalLine } from "../../terminal";
 import { theme } from "../../theme";
-import { Checks, checksLine, useChecks } from "./Checks";
+import { Checks, checksLabel, checksLine, useChecks } from "./Checks";
 import { NowLine } from "./TaskPath";
 
 afterEach(() => {
@@ -15,12 +15,12 @@ afterEach(() => {
 });
 
 const check = (name: string, more: Partial<PullCheck> = {}): PullCheck => ({
-  name, status: "completed", conclusion: "success", started_at: "2026-11-18T23:35:00Z", completed_at: "2026-11-18T23:36:40Z", seconds: 100, usual_seconds: 100, url: `https://github.com/o/r/runs/${name}`, ...more,
+  name, status: "completed", ended: "passed", started_at: "2026-11-18T23:35:00Z", completed_at: "2026-11-18T23:36:40Z", seconds: 100, usual_seconds: 100, url: `https://github.com/o/r/runs/${name}`, ...more,
 });
-const going = (name: string, usual: number) => check(name, { status: "in_progress", conclusion: null, completed_at: null, seconds: null, usual_seconds: usual });
+const going = (name: string, usual: number) => check(name, { status: "in_progress", ended: null, completed_at: null, seconds: null, usual_seconds: usual });
 const CHECKS: PullChecks = {
   repo: "o/r", number: 9, sha: "d778a1925124", of: "pull_request", state: "pending", passed: 2, failed: [], total: 4, usual_seconds: 240,
-  checks: [going("sandbox", 240), check("tests"), check("scan", { conclusion: "skipped", seconds: 1 }), going("e2e", 200)],
+  checks: [going("sandbox", 240), check("tests"), check("scan", { skipped: true, seconds: 1 }), going("e2e", 200)],
 };
 const NOW = Date.parse("2026-11-18T23:37:10Z");
 
@@ -39,7 +39,7 @@ test("the checks read in one line: how many passed, the slowest still going, and
 
 test("a check that fails on the default branch too is named apart from the change's own, with no alarm", () => {
   const ended = CHECKS.checks.map((c) => ({ ...c, status: "completed", seconds: 100 }));
-  const onBase = { ...CHECKS, state: "passed" as const, passed: 3, failed: [], inherited: ["e2e"], checks: ended.map((c) => (c.name === "e2e" ? { ...c, conclusion: "failure" } : c)) };
+  const onBase = { ...CHECKS, state: "passed" as const, passed: 3, failed: [], inherited: ["e2e"], checks: ended.map((c) => (c.name === "e2e" ? { ...c, ended: "failed" as const } : c)) };
   expect(checksLine(onBase, NOW)).toBe("3 of 4 passed. e2e fails on the default branch too");
   const both = { ...onBase, state: "failed" as const, passed: 2, failed: ["tests"], inherited: ["e2e", "sandbox"] };
   expect(checksLine(both, NOW)).toBe("2 of 4 passed, failed: tests. e2e and sandbox fail on the default branch too");
@@ -155,13 +155,63 @@ test("a merged task's run that a newer merge canceled shows the newer run, and s
     ...CHECKS,
     of: "merge",
     checks: [
-      check("control plane tests", { replaced: { sha: "22d286d", conclusion: "cancelled" } }),
-      check("deploy", { status: "in_progress", conclusion: null, completed_at: null, seconds: null, replaced: { sha: "22d286d", conclusion: "failure" } }),
+      check("control plane tests", { replaced: { sha: "22d286d", ended: "stopped", said: "Stopped before finishing: a newer run took its place." } }),
+      check("deploy", { status: "in_progress", ended: null, completed_at: null, seconds: null, replaced: { sha: "22d286d", ended: "failed", said: "" } }),
     ],
   };
   render(<MantineProvider theme={theme}><Checks checks={replaced} error={null} retries={READS_AGAIN} /></MantineProvider>);
   const notes = screen.getAllByTestId("check-replaced").map((n) => n.textContent);
-  expect(notes).toEqual(["Canceled by a newer merge. The newer commit's run counts instead.", "Failed here. The newer commit's run counts instead."]);
+  expect(notes).toEqual(["Stopped before finishing: a newer run took its place. The newer commit's run counts instead.", "Failed here. The newer commit's run counts instead."]);
   expect(screen.getByText(/The task closes when all of these checks pass/)).toBeTruthy();
   expect(screen.queryByText(/Failed \(cancelled\)/)).toBeNull();
+});
+
+test("a check that stopped reads Stopped with the server's words for why, and only a failed one is red", () => {
+  // As the server serves them (GET /v1/pulls/{task_id}/checks): its words for each stop, none for any other check.
+  const stopped = (name: string, said: string) => check(name, { ended: "stopped", said });
+  const ended: PullChecks = {
+    ...CHECKS, state: "failed", passed: 1, failed: ["tests"], stopped: ["console", "deploy", "e2e"], total: 5,
+    checks: [
+      stopped("console", "Stopped at its 10-minute time limit."),
+      stopped("deploy", "Stopped before finishing: it was canceled."),
+      stopped("e2e", "Stopped before finishing: the self-hosted runner: r-1 lost communication with the server."),
+      check("tests", { ended: "failed" }),
+      check("scan", { skipped: true }),
+    ],
+  };
+  render(<MantineProvider theme={theme}><Checks checks={ended} error={null} retries={READS_AGAIN} /></MantineProvider>);
+
+  const row = (name: string) => screen.getByTestId(`check-${name}`);
+  expect(row("console").textContent).toContain("Stopped at its 10-minute time limit.");
+  expect(row("deploy").textContent).toContain("Stopped before finishing: it was canceled.");
+  expect(row("e2e").textContent).toContain("lost communication with the server");
+  for (const name of ["console", "deploy", "e2e"]) {
+    expect(row(name).textContent).toContain("Stopped");
+    expect(row(name).textContent).not.toContain("Failed");
+  }
+  expect(row("tests").textContent).toContain("Failed");
+  expect(within(row("tests")).queryByTestId("check-stopped")).toBeNull();
+  expect(row("scan").textContent).toContain("Skipped");
+  // Only the failed check's badge is red: a stop is no failure of the change.
+  const badge = (name: string) => within(row(name)).getByText(/^(Failed|Stopped|Skipped)$/);
+  expect(badge("tests").closest(".mantine-Badge-root")?.getAttribute("style") ?? "").toContain("red");
+  expect(badge("console").closest(".mantine-Badge-root")?.getAttribute("style") ?? "").not.toContain("red");
+  expect(screen.getByTestId("checks-summary").textContent).toContain("1 of 5 passed, failed: tests, stopped: console, deploy, e2e");
+});
+
+test("the Checks tab's name says how the checks stand: how many passed while they run, then failed or stopped", () => {
+  const done = { ...CHECKS, passed: 4, total: 4, checks: CHECKS.checks.map((c) => ({ ...c, status: "completed", ended: "passed" as const })) };
+  expect(checksLabel(null)).toBe("Checks");
+  expect(checksLabel(CHECKS)).toBe("Checks (2/4)");
+  expect(checksLabel({ ...done, state: "passed" })).toBe("Checks");
+  expect(checksLabel({ ...done, state: "failed", failed: ["tests"] })).toBe("Checks (failed)");
+  expect(checksLabel({ ...done, state: "stopped", stopped: ["console"] })).toBe("Checks (stopped)");
+  expect(checksLabel({ ...done, state: "none", total: 0, checks: [] })).toBe("Checks");
+  expect(checksLabel({ ...done, state: "stopped" }, true)).toBe("Checks (waiting)");
+  expect(checksLabel({ ...done, state: "passed", waiting_to_start: true })).toBe("Checks (waiting)");
+});
+
+test("the live line under the path's waiting step names a check that stopped apart from one that failed", () => {
+  const stopped = { ...CHECKS, state: "stopped" as const, passed: 3, stopped: ["sandbox"], checks: CHECKS.checks.map((c) => ({ ...c, status: "completed", seconds: 100 })) };
+  expect(checksLine(stopped, NOW)).toBe("3 of 4 passed, stopped: sandbox");
 });

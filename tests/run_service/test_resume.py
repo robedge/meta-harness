@@ -13,7 +13,7 @@ from temporalio.activity import _Definition
 from temporalio.testing import ActivityEnvironment
 from temporalio.worker import Worker
 
-from meta_harness import code_hosts
+from meta_harness import code_hosts, said
 from meta_harness.events.client import stable_event_id
 from meta_harness.run_service.resume_activities import ResumeState, author_of
 from meta_harness.run_service.shared import (
@@ -52,6 +52,8 @@ async def _resume(
     record: str = "",
     extra=(),
     resume_by: str = "",
+    floor: str = "",
+    ceiling: str = "",
 ):
     statuses: list[TaskStatusRequest] = []
 
@@ -65,8 +67,8 @@ async def _resume(
             description="The bug is in app.py.",
             checks=["pytest -q"],
             pin="",
-            floor="",
-            ceiling="",
+            floor=floor,
+            ceiling=ceiling,
             spend_limit_usd="10.00",
             closes="owner/repo#1",
             goal_id=goal_id,
@@ -426,14 +428,23 @@ async def test_a_retried_task_still_at_the_commit_its_last_review_passed_is_not_
     assert result.outcome == "merged" and not script.runs, "no review: the commit had passed one"
     assert script.waited_on == ["c5"] and [m.head_sha for m in script.merge_requests] == ["c5"]
     assert result.outcome_reason.startswith("The review passed.")
+    # Its status says the review stands and only its checks run again: a review comes next for none of it.
+    [back] = [s for s in statuses if s.reason_kind in ("back_to_checks", "back_to_review")]
+    assert back.reason_kind == "back_to_checks" and "last review passed at this commit" in back.reason
+    assert said.kind_text("back_to_checks", back.reason_facts) == (
+        "Pull request #7 is open again. Its last review passed, and it hasn't changed since, so only its checks run "
+        "again."
+    )
 
 
 async def test_a_retried_task_whose_head_moved_past_its_clean_review_is_reviewed(env):  # noqa: F811
     script = Script(verdicts=[CLEAN], auto_merge=True)
 
-    result, _ = await _resume(env, script, "review", _passed("c4"), goal_id="g-1")
+    result, statuses = await _resume(env, script, "review", _passed("c4"), goal_id="g-1")
 
     assert result.outcome == "merged" and [r.prompt for r in script.runs] == ["review"]
+    [back] = [s for s in statuses if s.reason_kind in ("back_to_checks", "back_to_review")]
+    assert back.reason_kind == "back_to_review", "a review comes next, and its status says so"
 
 
 # A task that waited for its repo's time limit, sent back by the Task Manager once the default branch changed a

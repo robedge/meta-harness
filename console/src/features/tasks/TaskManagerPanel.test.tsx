@@ -127,7 +127,7 @@ test("the failure's own message sits inside the panel and offers no second set o
   show({}, "review_unresolved", true);
 
   const panel = screen.getByTestId("task-manager-panel");
-  expect(panel.textContent).toContain("The review loop ended without a clean review");
+  expect(panel.textContent).toContain("The review loop stopped before the pull request merged");
   expect(screen.queryByText("What to do:")).toBeNull();
   expect(screen.getAllByRole("button", { name: /Retry with a stronger model/ })).toHaveLength(1);
 });

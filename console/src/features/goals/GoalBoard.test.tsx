@@ -53,8 +53,8 @@ const ISSUES = [
   issue(3, { task_status: "running", pr_url: "https://github.com/o/r/pull/30", pr_state: "open", checks: { head_sha: "a", state: "passed", failed: [] }, column: "review", says: "In review: pull request #30" }),
   issue(4, { task_status: "closed", pr_url: "https://github.com/o/r/pull/40", pr_state: "merged", state: "closed", column: "done", says: "Done" }),
   issue(5, { task_status: "failed", column: "attention", says: "Needs you: Retry it", need_key: "need-t-5" }),
-  issue(6, { task_status: "blocked", depends_on: ["github:o/r#5"], column: "queued", says: "Waits on o/r#5, which needs you" }),
-  issue(7, { task_status: "running", pr_url: "https://github.com/o/r/pull/70", pr_state: "open", checks: { head_sha: "b", state: "failed", failed: ["lint"] }, column: "review", says: "Checks failed. Muxxy is fixing its failed checks: lint" }),
+  issue(6, { task_status: "blocked", depends_on: ["github:o/r#5"], column: "queued", says: "Waits on o/r#5, which needs you", says_shown: true }),
+  issue(7, { task_status: "running", pr_url: "https://github.com/o/r/pull/70", pr_state: "open", checks: { head_sha: "b", state: "failed", failed: ["lint"] }, column: "review", says: "Checks failed. Muxxy is fixing its failed checks: lint", says_shown: true }),
   issue(8, { task_id: null, task_status: null, refused_reason: "no acceptance checks", column: "attention", says: "Needs you: Add acceptance checks", need_key: "need-github:o/r#8" }),
 ];
 // The same issues when nothing is asked: a failed task and an issue that was not started have stopped.
@@ -81,6 +81,30 @@ test("a card says what is needed with the need's button, and failed checks Muxxy
   expect(within(review).getByTestId("card-standing").textContent).toBe("Checks failed. Muxxy is fixing its failed checks: lint");
   expect(screen.queryByTestId("column-stopped")).toBeNull();
   expect(screen.getByText("Waits on o/r#5, which needs you")).toBeTruthy();
+});
+
+test("a check that stopped reads stopped with no alarm, and its card shows the planner's line for it", () => {
+  const stopped = issue(9, {
+    task_status: "review_unresolved", pr_url: "https://github.com/o/r/pull/90", pr_state: "open", column: "stopped",
+    checks: { head_sha: "c", state: "stopped", failed: [], stopped: ["console web app"] }, says: "A check stopped", says_shown: true,
+  });
+  const replaced = issue(10, {
+    task_status: "running", pr_url: "https://github.com/o/r/pull/91", pr_state: "open", column: "review",
+    checks: { head_sha: "d", state: "replaced", failed: [], stopped: [], head: "e" }, says: "In review: pull request #91", says_shown: false,
+  });
+  renderIn(<GoalBoard issues={[stopped, replaced]} tasks={{}} spend={{}} />);
+
+  const card = (ref: string) => screen.getAllByTestId("issue-card").find((c) => c.textContent?.includes(ref))!;
+  const badge = (ref: string, words: string) => within(card(ref)).getByText(words).closest(".mantine-Badge-root")?.getAttribute("style") ?? "";
+  // Neither is red: a stop and a newer commit's checks are no failure of the change.
+  expect(badge("#90", "checks stopped")).not.toContain("red");
+  expect(badge("#91", "checks replaced")).not.toContain("red");
+  expect(badge("#90", "checks stopped")).not.toContain("yellow");
+  // The planner's line shows where it says it adds to the status, and not where it repeats it.
+  expect(within(card("#90")).getByTestId("card-standing").textContent).toBe("A check stopped");
+  expect(within(card("#91")).queryByTestId("card-standing")).toBeNull();
+  // The card matches no words of its own to decide.
+  expect(boardSource).not.toMatch(/\.test\(props\.said\)/);
 });
 
 test("a stopped task with nothing asked is in Stopped, which shows only when it has a card", () => {

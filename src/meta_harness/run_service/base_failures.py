@@ -109,6 +109,14 @@ async def state_of(
     if checks.state != "failed":
         return checks.state, Whose()
     whose = await of_head(repo, base, head, checks.failed, host=host)
-    if whose.caused:
-        return "failed", whose
-    return ("stopped" if checks.stopped else pulls.INHERITED), whose
+    return state_with(checks, whose), whose
+
+
+def state_with(checks: code_hosts.ChecksState, whose: Whose) -> str:
+    """How a head's checks stand once `whose` says which of its failures are the base's: state_of's answer, for a
+    reader that already knows whose they are, such as the Checks tab, which keeps that answer between its reads
+    (planner/service.py pull_checks). Failed while any failure is the change's. With every one the base's, stopped when
+    a check stopped beside them, else pulls.INHERITED. Any other state is checks_state's own."""
+    if checks.state != "failed" or whose.caused:
+        return checks.state
+    return "stopped" if checks.stopped else pulls.INHERITED

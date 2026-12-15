@@ -148,6 +148,34 @@ REGISTRY: list[EventType] = [
             ["from", "to", "cause", "next"],
         ),
     ),
+    # The same, with the title of the step a review loop stopped at when no review's findings stand: its card's
+    # summary (supervisor/explain.py stop_title), such as "A check stopped at its time limit". Null otherwise.
+    EventType(
+        "task_status_changed",
+        5,
+        _object(
+            {
+                "from": {"type": "string"},
+                "to": {"type": "string"},
+                "reason": {"type": ["string", "null"]},
+                "reason_kind": {"type": ["string", "null"]},
+                "reason_facts": {"type": ["object", "null"]},
+                "said": {
+                    "type": ["object", "null"],
+                    "properties": {
+                        "text": {"type": "string"},
+                        "raw": {"type": "string"},
+                        "kind": {"type": ["string", "null"]},
+                        "wordings": {"type": "object"},
+                    },
+                },
+                "cause": {"type": ["string", "null"]},
+                "next": {"type": ["string", "null"]},
+                "summary": {"type": ["string", "null"]},
+            },
+            ["from", "to", "cause", "next", "summary"],
+        ),
+    ),
     EventType("task_cancel_requested", 1, _object({"reason": {"type": "string"}}, ["reason"])),
     # Meta-harness run service: the RunTask workflow's route and run activities
     EventType(
@@ -281,6 +309,46 @@ REGISTRY: list[EventType] = [
                 "source": {"type": "string", "enum": ["run", "recorded", "files"]},
                 "heading": {"type": "string"},
                 "text": {"type": "string"},
+            },
+            ["pr_url", "fix_round", "source"],
+        ),
+    ),
+    # v2 adds, for a fix round, whether its run changed anything: false for a fix run that pushed nothing, whose
+    # summary is its answer of why (run_service/activities.py _record_summary). Left out where it is not known: the
+    # opening summary, and a fix round of a workflow that did not say the head before its run.
+    EventType(
+        "pull_request_summary",
+        2,
+        _object(
+            {
+                "pr_url": {"type": "string"},
+                "fix_round": {"type": "integer"},
+                "source": {"type": "string", "enum": ["run", "recorded", "files"]},
+                "heading": {"type": "string"},
+                "text": {"type": "string"},
+                "changed": {"type": "boolean"},
+            },
+            ["pr_url", "fix_round", "source"],
+        ),
+    ),
+    # v3 adds, for a fix round, what it was asked to fix (run_service/shared.py ASKS), with the failed checks by name
+    # when it was asked for them and the review's round when it was asked for its findings. A round that left the
+    # head where it was stores no new checks event (events.checks_id), so the next fix run's list of earlier rounds
+    # is built from these (run_service/earlier_rounds.py). Left out of a fix round of a workflow from before it.
+    EventType(
+        "pull_request_summary",
+        3,
+        _object(
+            {
+                "pr_url": {"type": "string"},
+                "fix_round": {"type": "integer"},
+                "source": {"type": "string", "enum": ["run", "recorded", "files"]},
+                "heading": {"type": "string"},
+                "text": {"type": "string"},
+                "changed": {"type": "boolean"},
+                "asked": {"type": "string", "enum": ["checks", "findings", "security", "conflict"]},
+                "checks": {"type": "array", "items": {"type": "string"}},
+                "review_round": {"type": "integer"},
             },
             ["pr_url", "fix_round", "source"],
         ),
@@ -1561,6 +1629,28 @@ REGISTRY: list[EventType] = [
                 "error": {"type": "string"},
             },
             ["situation", "remedy", "try", "of", "outcome", "because", "did", "next"],
+        ),
+    ),
+    # v2 is what a run of checks again records (run_service/checks_again.py record): the same, with the checks it ran
+    # again by name, which Repo health counts re-runs by (planner/repo_health.py). Its words come from a said.py kind,
+    # and no reader parses them. The Task Manager's own remedies record v1.
+    EventType(
+        "remedy_applied",
+        2,
+        _object(
+            {
+                "situation": {"type": "string"},
+                "remedy": {"type": "string"},
+                "try": {"type": "integer"},
+                "of": {"type": "integer"},
+                "outcome": {"type": "string", "enum": ["started", "done", "failed"]},
+                "because": {"type": "string"},
+                "did": {"type": "string"},
+                "next": {"type": "string"},
+                "error": {"type": "string"},
+                "checks": {"type": "array", "items": {"type": "string"}},
+            },
+            ["situation", "remedy", "try", "of", "outcome", "because", "did", "next", "checks"],
         ),
     ),
     # The supervisor had a model read a failure its rules could not sort (supervisor/diagnose.py): one call.

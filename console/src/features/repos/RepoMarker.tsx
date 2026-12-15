@@ -1,5 +1,5 @@
 import { Badge, Group, Text } from "@mantine/core";
-import { IconAlertTriangle, IconCheck } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCheck, IconPlayerStop } from "@tabler/icons-react";
 import { Link, useInRouterContext } from "react-router-dom";
 import type { RepoHealth } from "../../api";
 import { baseWords, healthOf, useReposHealth } from "./health";
@@ -16,17 +16,19 @@ export function BaseBadge({ repo, link = true }: { repo: RepoHealth | undefined;
   if (system) return <WaitsOnOutside system={system} size="xs" />;
   if (!repo?.base || !words) return null;
   const failing = repo.base.state === "failing";
+  // Checks that only stopped are no failure of the code: plain gray, with no alarm.
+  const stopped = repo.base.state === "stopped";
   const fixing = failing && repo.fix && !repo.fix.asked && repo.fix.open;
   // The words are a sentence, wider than a phone's card with a two-digit count. Like every badge (theme.ts), it
   // wraps inside its box, never narrower than its longest word, and still shows its whole label.
   const badge = (
     <Badge
       data-testid="repo-base"
-      color={failing ? "orange" : "green"}
+      color={failing ? "orange" : stopped ? "gray" : "green"}
       variant="light"
       tt="none"
       radius="sm"
-      leftSection={failing ? <IconAlertTriangle size={12} aria-hidden /> : <IconCheck size={12} aria-hidden />}
+      leftSection={failing ? <IconAlertTriangle size={12} aria-hidden /> : stopped ? <IconPlayerStop size={12} aria-hidden /> : <IconCheck size={12} aria-hidden />}
       style={link && routed ? { cursor: "pointer" } : undefined}
     >
       {words}{fixing ? ", a fix is running" : ""}
@@ -41,7 +43,8 @@ export function RepoMarker({ repo }: { repo: string }) {
   return <BaseBadge repo={healthOf(health, repo)} />;
 }
 
-// The sidebar's count of repos whose base fails. Nothing when none does.
+// The sidebar's count of repos whose base fails, as the planner counts it: a base whose checks only stopped is not
+// counted. Nothing when none fails.
 export function FailingCount() {
   const { health } = useReposHealth();
   if (!health?.failing) return null;

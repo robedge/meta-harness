@@ -50,8 +50,9 @@ test("a failed task says why at the top, names each run that did not finish, and
 });
 
 test("an unresolved task is marked too, and a task in any other status shows nothing", () => {
+  // A stopped review loop is headed by its card's summary, as the server serves it.
   const { unmount } = show("review_unresolved");
-  expect(screen.getByRole("alert").textContent).toContain("The review loop ended without a clean review");
+  expect(screen.getByRole("alert").textContent).toContain(DIAGNOSIS.summary);
   unmount();
   show("running");
   expect(screen.queryByRole("alert")).toBeNull();

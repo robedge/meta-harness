@@ -657,3 +657,36 @@ def test_a_set_aside_review_says_how_many_findings_are_open():
     none = said.kind_text("set_aside", {"cause": "review_unresolved_conflict"})
     assert "left findings open" in none and "could not tell why" not in none
     assert "could not tell why" in said.kind_text("set_aside", {"cause": "unknown"})
+
+
+def test_a_run_of_checks_again_is_worded_by_one_kind_with_its_checks_named_and_no_commit():
+    """The wait for a pull request's checks and the default branch's repair record why, what Muxxy did and what comes
+    next from one said.py kind (remedy_words): the checks by name, how they stopped, and "them" for several."""
+    from types import SimpleNamespace
+
+    web = SimpleNamespace(name="Console web app", stop="time_limit", reason="exceeded 10m0s", limit_seconds=600)
+    lost = SimpleNamespace(name="deploy", stop="lost_runner", reason="", limit_seconds=None)
+    assert said.remedy_words("checks_started", said.started_facts([web]))[:2] == (
+        "Console web app stopped at its 10-minute time limit",
+        "Muxxy started it again",
+    )
+    api = SimpleNamespace(**{**vars(web), "name": "api"})
+    assert said.remedy_words("checks_started", said.started_facts([web, api]))[:2] == (
+        "Console web app, api stopped at their 10-minute time limit",
+        "Muxxy started them again",
+    )
+    assert said.remedy_words("base_checks_started", said.started_facts([lost]))[0] == (
+        "deploy stopped on the default branch before finishing: the machine running it stopped answering"
+    )
+    assert said.remedy_words("checks_rerun", said.named(["tests", "lint"]))[:2] == (
+        "tests, lint failed",
+        "Muxxy ran them again, since a check can fail by chance",
+    )
+    restarted = {"failed": ["lint"], **said.started_facts([web]), "number": 9, "base": "main"}
+    assert said.remedy_words("checks_restarted", restarted)[0] == (
+        "lint failed and Console web app stopped at its 10-minute time limit, and main has workflow changes this "
+        "branch lacks"
+    )
+    for kind in ("checks_started", "checks_rerun", "checks_once_more", "checks_restarted", "base_checks_rerun"):
+        words = said.remedy_words(kind, said.named(["tests"]))
+        assert all(part and not part.endswith(".") and not said.leaks(part) for part in words), (kind, words)

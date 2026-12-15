@@ -185,7 +185,7 @@ from meta_harness.planner.tracker import Tracker, TrackerError, outside_author, 
 from meta_harness.trackers import jira as jira_tracker
 from meta_harness.trackers import registry as tracker_registry
 from meta_harness.trackers.base import ASSIGNEE, Source
-from meta_harness.supervisor import explain, ledger
+from meta_harness.supervisor import explain, failures, ledger, pulls
 from meta_harness.supervisor.goals import goal_standing
 from meta_harness.supervisor.loop import Supervisor, TemporalWorkflows, Workflows
 from meta_harness.supervisor.rules import OPEN_STATUSES
@@ -411,6 +411,31 @@ def _changed_settings(before: Any, after: Any, at: str = "") -> dict[str, dict[s
             found |= _changed_settings(before.get(key), after.get(key), f"{at}.{key}" if at else key)
         return found
     return {} if before == after else {at: {"from": before, "to": after}}
+
+
+def _stopped_said(check: dict[str, Any]) -> str:
+    """How a check as check_details gives it stopped, as a sentence beside its name (said.stopped_line_of). "" for one
+    still running and for one that passed or failed. A completed check whose ending the code host did not name did not
+    finish, as failures.of_check reads it. A merge commit's run that a newer one stands in for (`replaced`) carries the
+    same fields, with no status of its own: it completed."""
+    if check.get("status", "completed") != "completed" or check.get("ended") in (code_hosts.PASSED, code_hosts.FAILED):
+        return ""
+    return said.stopped_line_of(check)
+
+
+def _deploy_state(run: code_hosts.CheckRun) -> str:
+    """How a repo's deploy job stands on its default branch, as the Repos page says it: running until it completes,
+    then passed when it ran and succeeded. Failed when one of its own steps failed, or when it ended neutral and so
+    deployed nothing, as before a stop was told apart. Any other ending is a stop before it finished, which is no
+    failure of the change it deploys: a stop the code host named, or an ending it did not name (failures.of_check reads
+    that as a stop too)."""
+    if run.status != "completed":
+        return "running"
+    if run.succeeded:
+        return "passed"
+    if run.ended in (code_hosts.PASSED, code_hosts.FAILED):
+        return "failed"
+    return "stopped"
 
 
 def create_app(
@@ -1710,16 +1735,14 @@ def create_app(
     async def last_deploy(repo: str, deploy: str) -> dict | None:
         """The deploy job's run on the default branch's newest commit, whoever merged it: how it ended, when, its
         log, and the commit. None when that commit has no run of it, or skipped it, as a commit with nothing to
-        deploy does."""
+        deploy does. A run that stopped before it finished says so (_deploy_state), as the Checks tab says it."""
         _, found, commit = await branch_checks.head(repo)
         run = next((check for check in found if check["name"] == deploy), None)
         if run is None or run.get("skipped"):
             return None
         return {
             "check": deploy,
-            "state": "running"
-            if run.get("status") != "completed"
-            else ("passed" if run.get("ended") == code_hosts.PASSED and not run.get("neutral") else "failed"),
+            "state": _deploy_state(code_hosts.CheckRun.of_details(run)),
             "at": run.get("completed_at") or run.get("started_at") or "",
             "url": run.get("url") or "",
             "sha": commit.get("sha", ""),
@@ -1729,13 +1752,20 @@ def create_app(
     @app.get("/v1/pulls/{task_id}/checks")
     async def pull_checks(task_id: str, who: str = Depends(operator)) -> dict:
         """The code host's checks on the commit the task waits on, for an operator to watch: its pull request's
-        head, or its merge commit once merged (`of`). Each check has its state, times and log, and `usual_seconds`,
-        how long it took where it last ran on the default branch or before a merge. `state` is how they stand together, and
-        `usual_seconds` how long the wait usually is: the slowest of these checks'. On a pull request's head, a
-        failed check the base fails too is the base's (first principle 2): it is listed in `inherited`, apart from
-        `failed`, and a head whose every failure is the base's has passed, as the task's own wait judges it. A
-        merge commit's checks stand as the code host reports them. 404 for a task with no pull request, 502 when
-        the code host cannot be read."""
+        head, or its merge commit once merged (`of`). Each check has its state, how it ended (`ended`: passed, failed
+        or stopped, with `stop`, `reason` and `limit_seconds` for a stop), times and log, `usual_seconds`, how long it
+        took where it last ran on the default branch or before a merge, and `said`, the sentence for how a stopped
+        one stopped (said.stopped_line), so the console reads no conclusion and keeps no words for a stop.
+
+        `state` is how they stand together, from the one sum of a commit's checks (code_hosts.checks_state): pending
+        until each has ended, then failed, stopped or passed. A failure of the change says failed at once, while other
+        checks still run, as it did before stops were told apart. `failed` names the checks that failed and `stopped`
+        those that stopped before they finished, each as it ends. On a pull request's head, a failed check the base
+        fails too is the base's (first principle 2): it is listed in `inherited`, apart from `failed`, and the head
+        stands as the task's own wait and the Task Manager judge it (base_failures.state_with): passed when every
+        failure is the base's, stopped when a check stopped beside them. A merge commit's checks stand as the code
+        host reports them. `usual_seconds` is how long the wait usually is: the slowest of these checks'. 404 for a
+        task with no pull request, 502 when the code host cannot be read."""
         _, repo, number = await task_pull(task_id)
         pull = await code_hosts.of().read_pull_request(repo, number)
         sha = pull.merge_sha or pull.head_sha
@@ -1748,40 +1778,50 @@ def create_app(
         for check in checks:
             # One this commit skipped is waited on by nobody.
             check["usual_seconds"] = None if check.get("skipped") else usual.get(check["name"])
-        done = [c for c in checks if c["status"] == "completed"]
-        failed = [c["name"] for c in done if c.get("ended") != code_hosts.PASSED]
+            check["said"] = _stopped_said(check)
+            if check.get("replaced"):
+                check["replaced"]["said"] = _stopped_said(check["replaced"])
+        runs = [code_hosts.CheckRun.of_details(check) for check in checks]
+        summed = code_hosts.checks_state(runs)
+        # The sum names no check while one runs, so the checks that ended and count are named from the read it takes
+        # (failures.unpassed), in the code host's order: a failure shows before the last check ends.
+        unpassed = failures.unpassed(runs)
+        failed = list(dict.fromkeys(run.name for run in unpassed if run.ended == code_hosts.FAILED))
+        stopped = list(dict.fromkeys(run.name for run in unpassed if run.ended != code_hosts.FAILED))
         inherited: list[str] = []
+        state = summed.state
         if failed and not pull.merge_sha:
             whose = await whose_failures(repo, pull.base, sha, failed)
             inherited = [name for name in failed if name in whose.inherited]
             failed = [name for name in failed if name not in whose.inherited]
+            state = base_failures.state_with(summed, whose)
+        if failed:
+            state = "failed"
         # Workflows GitHub has queued and not started have no checks yet, so every check listed can have ended
         # while more are to come: on 2026-12-01 a page said "2 of 2 passed" before the main checks had started.
         waiting = False
-        if sha and not failed and len(done) == len(checks):
+        if sha and not failed and all(run.status == "completed" for run in runs):
             try:
                 waiting = await code_hosts.of().pending_suites(repo, sha) > 0
             except code_hosts.CodeHostError as err:
                 log.warning(
                     "%s: whether more checks are coming could not be read: %s", repo, err, extra={"problem": "outside"}
                 )
-        state = (
-            "failed"
-            if failed
-            else "pending"
-            if waiting or len(done) < len(checks)
-            else "none"
-            if not checks
-            else "passed"
-        )
+        if waiting:
+            state = "pending"
+        elif state == pulls.INHERITED:
+            # Every failure is the base's, and none stopped beside them: the change's own checks passed.
+            state = "passed"
         return {
             "repo": repo,
             "number": number,
             "sha": sha,
             "of": "merge" if pull.merge_sha else "pull_request",
             "state": state,
-            "passed": len(done) - len(failed) - len(inherited),
+            "passed": sum(1 for run in runs if run.status == "completed" and run.ended == code_hosts.PASSED),
             "failed": failed,
+            # The checks that stopped before they finished, which are no failure of the change.
+            "stopped": stopped,
             # The failed checks that fail on the base too, which are not the change's to fix.
             "inherited": inherited,
             "total": len(checks),

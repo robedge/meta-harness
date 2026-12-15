@@ -435,7 +435,7 @@ async def test_a_pull_request_the_code_host_would_take_is_merged_once_per_commit
 async def test_a_ready_tasks_check_that_stopped_sends_it_back_to_review_whoever_merges_it(world):
     """A stop is no failure of the change: the review loop's wait starts the check again, and the standing names the
     check and why it stopped."""
-    supervisor, tasks, _, _, host = world
+    supervisor, tasks, events, _, host = world
     url = f"https://github.com/{REPO}/pull"
     auto = tasks.add("ready", pr_url=f"{url}/61", goal_id=_auto_merge_goal())
     mine = tasks.add("ready", pr_url=f"{url}/62", goal_id=_goal("active"))
@@ -443,10 +443,17 @@ async def test_a_ready_tasks_check_that_stopped_sends_it_back_to_review_whoever_
     host.pulls = {61: "open", 62: "open"}
     host.raw = {n: {"mergeable": True, "mergeable_state": "unstable"} for n in (61, 62)}
     host.checks = {n: [CheckRun("ci", "completed", PASSED, ""), stopped] for n in (61, 62)}
+    # The review passed at auto's head, so its send-back keeps it and runs only the checks; mine's was at an older head.
+    for task, head in ((auto, "abc"), (mine, "older")):
+        review = {"round": 1, "verdict": "clean", "head_sha": head}
+        events.stored.append({"task_id": task["id"], "event_type": "pull_request_reviewed", "payload": review})
 
     await supervisor.pass_once()
 
     assert {(t, a) for t, a, _, _ in tasks.driven} == {(auto["id"], "review"), (mine["id"], "review")}
+    said_did = {e[2]["task_id"]: e[1]["did"] for e in events.emitted if e[0] == "remedy_applied"}
+    assert said_did[auto["id"]].startswith("sent it back to run its checks again, keeping the review that passed")
+    assert said_did[mine["id"]] == "sent it back for another review"
     for task in (auto, mine):
         sent = _standing(task["id"])
         assert (sent["owner"], sent["situation"]) == ("supervisor", "merge_check_stopped")

@@ -166,11 +166,39 @@ def test_failed_status_event_carries_its_diagnosis_and_other_statuses_carry_null
     changes = [event for event in events.events if event[0] == "task_status_changed"]
     running = changes[0]
     failure = changes[1]
-    assert running[2]["schema_version"] == 4
-    assert (running[1]["cause"], running[1]["next"]) == (None, None)
-    assert failure[2]["schema_version"] == 4
+    assert running[2]["schema_version"] == 5
+    assert (running[1]["cause"], running[1]["next"], running[1]["summary"]) == (None, None, None)
+    assert failure[2]["schema_version"] == 5
     assert said.failure(failed) == said.STOPS["no_change"]
     assert (failure[1]["cause"], failure[1]["next"]) == said.STOPS["no_change"]
+    assert failure[1]["summary"] is None, "only a review loop that stopped is titled by its card's summary"
+
+
+def test_a_review_loop_a_stopped_check_ended_carries_its_cards_summary_to_title_its_step(api, events):
+    """A stop that left no review's findings titles its step from its card (explain.stop_title); one that left findings
+    is titled by its status."""
+    from meta_harness.supervisor import explain
+
+    task = api.post("/v1/tasks", json=_task(), headers=_as(CALLER_KEY)).json()
+    api.post(f"/v1/tasks/{task['id']}/status", json={"status": "running"}, headers=_as(SERVICE_KEY))
+    api.post(
+        f"/v1/tasks/{task['id']}/status",
+        json={
+            "status": "review_unresolved",
+            "reason": "console web app stopped twice at its 10-minute time limit",
+            "reason_kind": "check_limit_unknown",
+            "reason_facts": {"check": ["console web app"], "check_stop": "time_limit", "limit_seconds": 600},
+        },
+        headers=_as(SERVICE_KEY),
+    )
+    stopped = [event for event in events.events if event[0] == "task_status_changed"][-1]
+    assert stopped[2]["schema_version"] == 5
+    assert (
+        stopped[1]["summary"] == explain.CHECK_SUMMARIES["check_limit_unknown"] == "A check stopped at its time limit"
+    )
+
+    findings = {"status": "review_unresolved", "reason_kind": "fix_rounds_used", "reason_facts": {"rounds": 3}}
+    assert explain.stop_title(findings) is None, "a review that left findings is titled by its status"
 
 
 def test_a_failed_status_event_carries_the_cause_its_card_shows_when_no_rule_writes_it(api, events):

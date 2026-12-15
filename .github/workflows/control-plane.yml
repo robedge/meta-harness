@@ -44,14 +44,28 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 deploy/checks_scope.py "$GITHUB_EVENT_NAME" "$GITHUB_SHA" >>"$GITHUB_OUTPUT"
 
-  test:
-    name: control plane tests
+  # In parts, side by side, as the sandbox check's Python parts split them (tests/test_deploy.py checks both): as one
+  # job the suite took about seven minutes. On a pull request each part also records which lines its tests ran, for
+  # the report below. Coverage's sys.monitoring core adds almost nothing to the run (a walk of the Task Manager's
+  # facts took 20 s with it, 46 s with the old core and 21 s with none), so the suite runs once for both.
+  test-parts:
+    name: control plane tests part (${{ matrix.part }})
     needs: scope
     # A canceled run stops it: with always() it ran on, and the checks of the next version waited for it.
     # A console-only change runs the tests that read the console in the console's own job.
     if: ${{ !cancelled() && !contains(fromJSON(needs.scope.outputs.skip || '[]'), 'control plane tests') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: planner, runs and events
+            tests: tests/planner tests/run_service tests/events
+            data: planner
+          - part: the rest
+            tests: --ignore=tests/planner --ignore=tests/run_service --ignore=tests/events
+            data: rest
     services:
       postgres:
         image: postgres:16.4@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
@@ -68,34 +82,64 @@ jobs:
           --health-retries 30
     env:
       MH_DATABASE_URL: postgresql://mh:mh@127.0.0.1:5444/mh
+      COVERAGE_CORE: sysmon
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: a pull request sets no version
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' && matrix.data == 'planner'
         run: python3 src/meta_harness/versioning.py --check "origin/${{ github.base_ref }}"
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.5"
       - run: uv sync --locked
-      - run: make lint
+      - if: matrix.data == 'planner'
+        run: make lint
       - run: uv run mh migrate
       - name: make test, with every database test required to run
         # The replay test's recording runs only when asked (MH_RECORD_HISTORIES); every other skip fails the job.
-        # Across the runner's cores, each worker on a database of its own (tests/conftest.py): the suite took
-        # four and a half minutes on one core, and that was the longest check on every pull request.
+        # Across the runner's cores, each worker on a database of its own (tests/conftest.py).
         # pipefail: without it the step ends with tee's status, and a failed test passed this check.
+        env:
+          COVER: ${{ github.event_name == 'pull_request' && '--cov=src/meta_harness --cov-report=' || '' }}
+          TESTS: ${{ matrix.tests }}
         run: |
           set -o pipefail
-          uv run pytest -q -rs -n auto | tee pytest.out
+          uv run pytest -q -rs -n auto $COVER $TESTS | tee pytest.out
           if grep "SKIPPED" pytest.out | grep -v "records histories only when asked"; then
             echo "::error::A test was skipped that must run here. Read the SKIPPED lines above: give the test what it needs in this job, or fix its skip condition."
             exit 1
           fi
+      - name: keep the lines the tests ran
+        if: github.event_name == 'pull_request'
+        run: mv .coverage ".coverage.${{ matrix.data }}"
+      - if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-${{ matrix.data }}
+          path: .coverage.${{ matrix.data }}
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # The one check the deploy waits for, under the name it has always had: it passes when every part above passed.
+  test:
+    name: control plane tests
+    needs: [scope, test-parts]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.scope.outputs.skip || '[]'), 'control plane tests') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          PARTS: ${{ needs.test-parts.result }}
+        run: |
+          echo "the parts: $PARTS"
+          [ "$PARTS" = success ] || { echo "a part of the control plane tests did not pass: see the 'control plane tests part' jobs"; exit 1; }
 
   # A type error fails a pull request only when the change adds it (deploy/type_ratchet.py): the repo has several
-  # hundred from before it was checked. A job of its own, beside the coverage job, so neither runs into its limit.
+  # hundred from before it was checked. A job of its own, beside the tests.
   types:
     name: type errors this change adds
     needs: scope
@@ -123,56 +167,44 @@ jobs:
           set -o pipefail
           python3 deploy/type_ratchet.py /tmp/base.json /tmp/head.json --strip /tmp/base/ | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # What a pull request adds that no test covers, said to its reviewer, and it holds nothing: the tests' own job says
+  # What a pull request adds that no test covers, said to its reviewer, and it holds nothing: the tests' own check says
   # whether they pass. The changed lines no test runs are posted as one comment on the pull request, which a Muxxy
-  # review reads (docs/technical-design.md). The whole suite runs here under coverage. In December 2026 that took 10
-  # to 15 minutes, and the limit is about one and a half times the slowest.
+  # review reads (docs/technical-design.md). It combines what the test parts recorded, so it runs no test itself, and
+  # it waits for them: when a part fails, there is no report until the tests pass.
   quality:
     name: what this change adds unchecked
-    needs: scope
+    needs: [scope, test-parts]
     if: ${{ github.event_name == 'pull_request' && !contains(fromJSON(needs.scope.outputs.skip || '[]'), 'what this change adds unchecked') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
-    services:
-      postgres:
-        image: postgres:16.4@sha256:e62fbf9d3e2b49816a32c400ed2dba83e3b361e6833e624024309c35d334b412
-        env:
-          POSTGRES_USER: mh
-          POSTGRES_PASSWORD: mh
-          POSTGRES_DB: mh
-        ports:
-          - 5444:5432
-        options: >-
-          --health-cmd "pg_isready -U mh -d mh"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 30
     env:
-      MH_DATABASE_URL: postgresql://mh:mh@127.0.0.1:5444/mh
       BASE: origin/${{ github.base_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          # The pull request's own code runs here, and pull-requests: write must not be left where it can read it.
+          # The pull request's own files are read here, and pull-requests: write must not be left where they can
+          # read it.
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.12.5"
+      # The coverage the tests recorded with, at the lock's version.
       - run: uv sync --locked
-      - run: uv run mh migrate
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-*
+          merge-multiple: true
       - name: changed lines no test runs
-        if: ${{ !cancelled() }}
-        # The tests' own job says whether they pass: here they only say which lines they ran.
         run: |
-          uv run pytest -q -n auto --cov=src/meta_harness --cov-report=xml:coverage.xml || true
+          uv run coverage combine .coverage.*
+          uv run coverage xml -o coverage.xml
           uvx diff-cover@11.0.5 coverage.xml --compare-branch "$BASE" --format markdown:coverage.md
           cat coverage.md >> "$GITHUB_STEP_SUMMARY"
       - name: say them on the pull request
-        if: ${{ !cancelled() }}
         # One comment, kept up to date, found by its first line. A pull request from a fork has a token that
         # cannot comment: the report is still in the job's summary.
         continue-on-error: true
@@ -189,13 +221,29 @@ jobs:
             gh api -X POST "repos/$REPO/issues/$PR/comments" -F body=@comment.md -q .html_url
           fi
 
-  console:
-    name: console web app
+  # In parts, side by side: as one job the console's checks took about seven minutes (Dec 15, 2026). The unit tests
+  # are cut in two by vitest's --shard, and the browser tests run in a part of their own. Between them the parts run
+  # every check the one job ran (tests/test_deploy.py checks that).
+  console-parts:
+    name: console web app part (${{ matrix.part }})
     needs: scope
     if: ${{ !cancelled() && !contains(fromJSON(needs.scope.outputs.skip || '[]'), 'console web app') }}
     runs-on: ubuntu-24.04
-    # A normal run takes 6 to 10 minutes. The limit only stops a stuck job, so it sits well above that.
-    timeout-minutes: 20
+    # A normal part takes 3 to 5 minutes. The limit only stops a stuck job, so it sits well above that.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: types and unit tests 1 of 2
+            checks: npm run typecheck && npm test -- --shard=1/2
+          - part: unit tests 2 of 2 and build
+            checks: npm test -- --shard=2/2 && npm run build
+          # The contrast and target size tests fail until the light theme's primary blue changes in theme.ts (the
+          # accessibility spec's contrast item). Skip them here, and drop the --grep-invert when that lands. The
+          # browser tests build the console themselves (playwright.config.ts).
+          - part: browser
+            checks: npx playwright install --with-deps chromium && npm run test:browser -- --grep-invert "color contrast"
     defaults:
       run:
         working-directory: console
@@ -207,13 +255,10 @@ jobs:
           cache: npm
           cache-dependency-path: console/package-lock.json
       - run: npm ci --no-audit --no-fund
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
-      - run: npx playwright install --with-deps chromium
-      # The contrast and target size tests fail until the light theme's primary blue changes in theme.ts (the
-      # accessibility spec's contrast item). Skip them here, and drop the --grep-invert when that lands.
-      - run: npm run test:browser -- --grep-invert "color contrast"
+      - name: the checks of this part
+        env:
+          CHECKS: ${{ matrix.checks }}
+        run: bash -eo pipefail -c "$CHECKS"
       # A console-only change skips the control plane's tests. Some of them read the console's source: the slop
       # scan of every string a person sees, the rule that no page decides from a record's raw fields, the
       # product's name and more. Each such file has the console_source mark (tests/test_console_source_mark.py
@@ -221,11 +266,11 @@ jobs:
       # control plane's job. On Dec 10 every test in test_needs.py skipped here for want of Postgres, and two
       # console-only pull requests merged what it forbids.
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        if: needs.scope.outputs.scope == 'console'
+        if: needs.scope.outputs.scope == 'console' && matrix.part == 'browser'
         with:
           version: "0.12.5"
       - name: the console's strings keep the writing rules, and its pages decide nothing
-        if: needs.scope.outputs.scope == 'console'
+        if: needs.scope.outputs.scope == 'console' && matrix.part == 'browser'
         working-directory: .
         run: |
           set -o pipefail
@@ -235,3 +280,18 @@ jobs:
             echo "::error::A test that reads the console's source skipped. It must run here, with no database: move what needs Postgres to a file without the console_source mark."
             exit 1
           fi
+
+  # The one check the deploy waits for, under the name it has always had: it passes when every part above passed.
+  console:
+    name: console web app
+    needs: [scope, console-parts]
+    if: ${{ !cancelled() && !contains(fromJSON(needs.scope.outputs.skip || '[]'), 'console web app') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part passed
+        env:
+          PARTS: ${{ needs.console-parts.result }}
+        run: |
+          echo "the parts: $PARTS"
+          [ "$PARTS" = success ] || { echo "a part of the console's check did not pass: see the 'console web app part' jobs"; exit 1; }

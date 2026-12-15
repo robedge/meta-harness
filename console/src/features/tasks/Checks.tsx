@@ -11,7 +11,9 @@ import { WaitsOnOutside } from "../../components/Outside";
 // How often the checks are read again while any is still going, and once they have all ended.
 
 const ended = (check: PullCheck) => check.status === "completed";
-const PASSING = new Set(["success", "neutral", "skipped"]);
+// How a check that completed ended, as the server says it. One with an ending the server did not name did not
+// finish, as the server reads it (failures.of_check).
+const endedAs = (check: PullCheck): "passed" | "failed" | "stopped" => (check.ended === "passed" || check.ended === "failed" ? check.ended : "stopped");
 
 // How long a check has run, or ran: counted in the browser while it is going.
 export function ran(check: PullCheck, now: number): number | null {
@@ -20,10 +22,21 @@ export function ran(check: PullCheck, now: number): number | null {
 }
 
 // The checks in a line, for a step or a card: "4 of 6 passed, sandbox running 2m 10s, usually about 4m". The
-// checks that fail on the default branch too are named after it, apart from the change's own failures.
+// checks that stopped before they finished are named apart from those that failed, and those that fail on the
+// default branch too after it all.
 export function checksLine(checks: PullChecks | null, now: number): string {
   if (!checks) return "";
   return withBaseFailures(counted(checks, now), checks.inherited);
+}
+
+// The Checks tab's name, with how the checks stand once they are known: how many passed while they run, then
+// "failed" or "stopped" when one did. held: an outside system holds the task, so its checks wait with it, however
+// they last ended.
+export function checksLabel(checks: PullChecks | null, held = false): string {
+  if (!checks || !checks.total) return "Checks";
+  if (checks.waiting_to_start || held) return "Checks (waiting)";
+  if (checks.state === "pending") return `Checks (${checks.passed}/${checks.total})`;
+  return checks.state === "failed" || checks.state === "stopped" ? `Checks (${checks.state})` : "Checks";
 }
 
 function counted(checks: PullChecks, now: number): string {
@@ -32,6 +45,7 @@ function counted(checks: PullChecks, now: number): string {
   if (checks.waiting_to_start) return `Waiting for GitHub to start the checks. ${checks.passed} passed so far`;
   const parts = [`${checks.passed} of ${checks.total} passed`];
   if (checks.failed.length) parts.push(`failed: ${checks.failed.join(", ")}`);
+  if (checks.stopped?.length) parts.push(`stopped: ${checks.stopped.join(", ")}`);
   const going = checks.checks.filter((c) => !ended(c));
   // The one that will finish last: the longest usual time, else the first.
   const slowest = [...going].sort((a, b) => (b.usual_seconds ?? 0) - (a.usual_seconds ?? 0))[0];
@@ -75,15 +89,17 @@ export function useChecks(taskId: string, active: boolean, again?: unknown): Che
   return { checks, error, more, retries: retriesOf(described) };
 }
 
-// held: an outside system holds the task. A check that did not pass then is shown plainly, with no alarm: it
-// runs again once the system is back. onBase: the check fails on the default branch too, so it is not the
-// change's to fix, and is shown with no alarm either.
+// A check's state, from how it ended. held: an outside system holds the task. A check that did not pass then is
+// shown plainly, with no alarm: it runs again once the system is back. onBase: the check fails on the default
+// branch too, so it is not the change's to fix, and is shown with no alarm either. A check that stopped before it
+// finished is no failure of the change, so it raises no alarm: why it stopped is under its name.
 function StateBadge({ check, held, onBase }: { check: PullCheck; held: boolean; onBase: boolean }) {
   if (!ended(check)) return <Badge variant="light" color={check.status === "queued" ? "gray" : "blue"} tt="none">{check.status === "queued" ? "Waiting to start" : "Running"}</Badge>;
-  const passed = PASSING.has(check.conclusion ?? "");
-  if (onBase && !passed) return <Badge variant="light" color="gray" tt="none">Fails on the default branch too</Badge>;
-  if (held && !passed) return <Badge variant="light" color="gray" tt="none">Did not pass</Badge>;
-  return <Badge variant="light" color={passed ? "teal" : "red"} tt="none">{check.conclusion === "skipped" ? "Skipped" : passed ? "Passed" : `Failed${check.conclusion && check.conclusion !== "failure" ? ` (${check.conclusion})` : ""}`}</Badge>;
+  const how = endedAs(check);
+  if (how === "passed") return <Badge variant="light" color="teal" tt="none">{check.skipped ? "Skipped" : "Passed"}</Badge>;
+  if (onBase) return <Badge variant="light" color="gray" tt="none">Fails on the default branch too</Badge>;
+  if (held) return <Badge variant="light" color="gray" tt="none">Did not pass</Badge>;
+  return how === "failed" ? <Badge variant="light" color="red" tt="none">Failed</Badge> : <Badge variant="light" color="gray" tt="none">Stopped</Badge>;
 }
 
 // A task's Checks tab: each of the code host's checks on the commit the task waits on, as it runs, from what
@@ -104,7 +120,7 @@ export function Checks({ checks, error, more, retries, system = null }: ChecksRe
       <Text size="xs" c="dimmed">
         {checks.of === "merge"
           ? "The task closes when all of these checks pass. If a newer merge replaced one of these runs, the newer run's result counts."
-          : "The review starts when all of these checks pass. If one fails, the task goes to a fix run."}
+          : "The review starts when all of these checks pass. If one fails, the task goes to a fix run. If one stops before it finishes, Muxxy starts it again."}
         {onBase.size > 0 && " A check that fails on the default branch too doesn't hold up the review. Fixing it is separate work."}
       </Text>
       {error && <Text size="xs" c="orange">The last read failed, so this may be out of date: {error}</Text>}
@@ -116,9 +132,13 @@ export function Checks({ checks, error, more, retries, system = null }: ChecksRe
               <Table.Tr key={check.name} data-testid={`check-${check.name}`}>
                 <Table.Td>
                   <Text size="sm">{check.name}</Text>
+                  {/* How it stopped, in the server's words. */}
+                  {ended(check) && endedAs(check) === "stopped" && check.said && (
+                    <Text size="sm" c="dimmed" data-testid="check-stopped">{check.said}</Text>
+                  )}
                   {check.replaced && (
                     <Text size="sm" c="dimmed" data-testid="check-replaced">
-                      {check.replaced.conclusion === "cancelled" ? "Canceled by a newer merge" : "Failed here"}. The newer commit's run counts instead.
+                      {check.replaced.ended === "failed" ? "Failed here." : check.replaced.said || "Stopped here."} The newer commit's run counts instead.
                     </Text>
                   )}
                 </Table.Td>

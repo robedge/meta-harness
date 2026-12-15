@@ -30,10 +30,15 @@ export function useReposHealth(): { health: ReposHealth | null; error: string | 
 export const healthOf = (health: ReposHealth | null, repo: string): RepoHealth | undefined =>
   health?.repos.find((r) => r.repo.toLowerCase() === repo.toLowerCase());
 
-// A repo's checks on its default branch in a few words: "Checks pass on the default branch", or "3 checks fail on main". Empty
-// when they have not run on its newest commit.
+// A repo's checks on its default branch in a few words: "Checks pass on the default branch", "3 checks fail on the
+// default branch", or "1 check stopped on the default branch" when the planner says they only stopped. Empty when they
+// have not run on its newest commit.
 export function baseWords(repo: RepoHealth | undefined): string {
   if (!repo?.base || heldBy(repo)) return "";
+  if (repo.base.state === "stopped") {
+    const n = repo.base.stopped?.length ?? 0;
+    return `${n} check${n === 1 ? "" : "s"} stopped on the default branch`;
+  }
   const n = repo.base.failing.length;
   return n ? `${n} check${n === 1 ? " fails" : "s fail"} on the default branch` : "Checks pass on the default branch";
 }

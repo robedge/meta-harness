@@ -180,18 +180,29 @@ def router(models: dict[str, list[str]] | None = None) -> AiRouteClassifier:
     return _file_router()
 
 
-def default_tier() -> str:
-    """The router's default tier: the one for ordinary work, and for a task no classifier can place. "" when
-    the router names none."""
+def _router_document() -> dict[str, Any]:
+    """The router's section of the models document: the active version's, or models.json's as written."""
     if _from_database():
         from meta_harness.config import store
 
-        document = store.active_document("ai_models")[1].get("router") or {}
-    else:
-        from meta_harness.config.kinds import seed_tiers
+        return dict(store.active_document("ai_models")[1].get("router") or {})
+    from meta_harness.config.kinds import seed_tiers
 
-        document = seed_tiers()
-    return str(document.get("default_tier") or "")
+    return dict(seed_tiers())
+
+
+def default_tier() -> str:
+    """The router's default tier: the one for ordinary work, and for a task no classifier can place. "" when
+    the router names none."""
+    return str(_router_document().get("default_tier") or "")
+
+
+def tier_names() -> list[str]:
+    """The router's tiers by name, lowest first, as a route names them (RouteResult.tiers): what tells whether one
+    tier is above another before a route is asked. A user's own models change a tier's candidates, never its name
+    or its place."""
+    tiers = _router_document().get("tiers") or []
+    return [str(tier["name"]) for tier in tiers if isinstance(tier, dict) and tier.get("name")]
 
 
 # The provider whose key a candidate's engine needs, by how the engine's name starts.

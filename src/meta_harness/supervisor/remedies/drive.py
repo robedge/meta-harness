@@ -22,6 +22,12 @@ UNCOUNTED_SITUATIONS = ("merge_due", "retry_after_outside", "check_limit_raised"
 class Drive(Remedy):
     did = ""
     next = ""
+    # What a send-back through the review loop says instead when its last review passed at the pull request's head
+    # (rules.Facts review_stands): the loop keeps that verdict and runs only its checks (run_service/workflows.py
+    # _resume decides by the same rule), so no review follows unless a fix changes the pull request. Empty for a
+    # send-back the words fit either way.
+    did_kept = ""
+    next_kept = ""
     # The Task API's drive action, when it is not the remedy's own id, and the complexity the task's next runs
     # route at (None: as it was).
     action = ""
@@ -67,7 +73,14 @@ class Drive(Remedy):
             sup.forget_reads(task["id"])
             return None
         sup.forget_reads(task["id"])
-        return Outcome("started", self.did, self.next)
+        return Outcome("started", *self.words(ctx))
+
+    def words(self, ctx: Context) -> tuple[str, str]:
+        """What the send-back did and what comes next: the words for a loop that keeps a review that passed at the
+        pull request's head when one stands (did_kept), else its own."""
+        if self.did_kept and getattr(ctx.facts, "review_stands", False):
+            return self.did_kept, self.next_kept
+        return self.did, self.next
 
 
 class Merge(Drive):
@@ -80,6 +93,8 @@ class Review(Drive):
     id = "review"
     did = "sent it back for another review"
     next = "its checks and review run again, and a fix run fixes what they find"
+    did_kept = "sent it back to run its checks again, keeping the review that passed at its current commit"
+    next_kept = "its checks run again, and a review runs again only if a fix changes it"
 
 
 class Retry(Drive):

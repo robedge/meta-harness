@@ -5,7 +5,7 @@ a cause Muxxy waits out."""
 import pytest
 
 from meta_harness.planner import actions
-from meta_harness.supervisor import failures
+from meta_harness.supervisor import failures, moves
 
 # The reason a workflow writes beside a few causes, where the need's sentence reads its words (said.py STOPS).
 REASONS = {
@@ -102,8 +102,9 @@ def test_a_failed_task_a_new_run_can_pass_still_gets_retry():
 def test_every_person_step_a_cause_or_a_permission_names_has_its_label():
     named = {cause.lift for cause in failures.CAUSES.values()} | set(failures.PERMISSION_LIFTS.values())
     named |= set(failures.DIAGNOSIS_LIFTS.values())
-    # A move Muxxy takes itself, such as resolving a conflict, is asked on a review the fixes did not settle.
-    steps = named - {failures.RUN, failures.WAIT, "resolve_and_merge"}
+    # A move Muxxy takes itself, such as resolving a conflict or a stronger model's fix rounds, is asked on a review
+    # the fixes did not settle.
+    steps = named - {failures.RUN, failures.WAIT, *moves.TAKEN_AT_YOLO}
     assert steps <= set(actions.LIFT_ASKS), steps - set(actions.LIFT_ASKS)
 
 
