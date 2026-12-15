@@ -1,0 +1,9 @@
+create_issue: propose one issue for the plan. Nothing is created until an operator approves the plan. Write one block for each issue. Input:
+{"draft_id": "your own short name: lowercase letters, digits and hyphens", "repo": "owner/name", "title": "the issue's title", "body": "Markdown: what to build, and its acceptance checks under '## Acceptance checks'", "labels": [], "depends_on": ["another draft's draft_id, or an existing issue as owner/repo#number"]}
+A second block with the same draft_id replaces the first.
+
+plan_issue: record your decision on one issue the goal already has. Write one block for each such issue. Input:
+{"ref": "the issue's ref, exactly as the task shows it", "decision": "keep", "split" or "leave_out", "reason": "why, in a sentence an operator will read", "depends_on": [], "replaced_by": ["for split: the draft_id of each draft that replaces it"]}
+
+plan_summary: say how the plan reaches the goal and what it leaves uncovered. Write it once, when the plan is complete. Input:
+{"summary": "a few sentences an operator reads before approving", "gaps": ["what no task covers, a risk, or what you assumed"], "choices": [{"gap": "the gap's text, exactly as in gaps", "options": ["two to four short answers; the first is what the plan does now"]}]}

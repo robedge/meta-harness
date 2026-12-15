@@ -98,7 +98,9 @@ def seed_tiers() -> dict[str, Any]:
 def seed_profiles() -> dict[str, Any]:
     from meta_harness.run_service.routing import PROFILES_PATH
 
-    return json.loads(PROFILES_PATH.read_text(encoding="utf-8"))
+    from meta_harness.local_clis import defaults
+
+    return defaults.with_profiles(json.loads(PROFILES_PATH.read_text(encoding="utf-8")))
 
 
 def seed_repos() -> dict[str, Any]:

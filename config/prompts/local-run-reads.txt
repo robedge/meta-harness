@@ -1,0 +1,1 @@
+The other repositories this work may read are checked out, read-only, under $folder

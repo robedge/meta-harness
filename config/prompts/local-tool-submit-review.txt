@@ -1,0 +1,3 @@
+submit_review: submit your review of the pull request and end the review. Write it once, as the last thing in your last reply, after you have read the change and run the checks. Input:
+{"verdict": "clean" or "changes", "summary": "the review in a few sentences", "findings": [{"path": "file, relative to the repository root, or leave out", "line": 12, "body": "what is wrong and what to change", "blocking": true}], "previous": [{"id": "2.3", "fixed": true}]}
+Use verdict clean when no finding blocks the merge, and changes when at least one does. A changes verdict needs at least one blocking finding. A clean review may list follow-ups with blocking false. Give previous only on a review after the first: each finding of the round before, by its id, and whether it is fixed.

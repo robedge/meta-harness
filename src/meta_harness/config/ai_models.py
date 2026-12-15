@@ -269,7 +269,11 @@ def seed() -> dict[str, Any]:
     def read(kind: str) -> dict[str, Any]:
         return store.active_document(kind)[1] if store.from_database() else KINDS[kind].seed()
 
-    return derive(read("tiers"), read("planning"), read("task_policy"), planner_file())
+    derived = derive(read("tiers"), read("planning"), read("task_policy"), planner_file())
+    from meta_harness.local_clis import defaults, tools
+
+    # A deployment that runs on the tools installed on its machine starts with their models.
+    return with_allowed(defaults.models(derived)) if tools.enabled() else derived
 
 
 def known_classifiers() -> set[str]:
@@ -294,9 +298,9 @@ def known_for(job: Job) -> set[str]:
 
 def known_for_tiers() -> set[str]:
     """The models a coding tier's allowed list may hold: those a harness run can use."""
-    from meta_harness.config.models import catalog
+    from meta_harness.config.models import completions
 
-    return {m["name"] for m in catalog()}
+    return {m["name"] for m in completions()}
 
 
 def known() -> set[str]:
@@ -468,11 +472,32 @@ def usable_models(job: str) -> list[str] | None:
     from meta_harness import user_keys
     from meta_harness.run_service import routing
 
-    models = call_models(job)
+    models = _ready(call_models(job))
     mine = user_keys.payer_providers()
     if models is None or mine is None:
         return models
     return [m for m in models if routing.provider_of(m.partition(":")[0]) in (None, *mine)] or models
+
+
+def _ready(models: list[str] | None) -> list[str] | None:
+    """The models without those of a coding tool that is not installed and signed in on this machine
+    (local_clis/), so a call goes to the first tool that can answer. Every model when none is left: the call
+    then says what its tool needs."""
+    from meta_harness.local_clis import detect, tools
+
+    if not models or not any(tools.is_local(m.partition(":")[0]) for m in models):
+        return models
+
+    def ready(model: str) -> bool:
+        engine = model.partition(":")[0]
+        if not tools.is_local(engine):
+            return True
+        try:
+            return detect.status_of(tools.of_engine(engine).name).state == detect.READY
+        except tools.NoSuchTool:
+            return False
+
+    return [m for m in models if ready(m)] or models
 
 
 def first_model(job: str, otherwise: str = "") -> str:

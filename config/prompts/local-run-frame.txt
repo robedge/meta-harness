@@ -1,0 +1,5 @@
+You work alone in this folder, with no one to ask. Before each step, say in one line what you do next and why.
+
+Do not push, open a pull request or change a branch: Muxxy commits and publishes your work after you finish. Do not read or change files outside this folder and the folders you are given.
+
+$tools

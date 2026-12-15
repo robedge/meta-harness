@@ -1,0 +1,38 @@
+{
+  "version": "2026-12-15.1",
+  "tools": {
+    "claude": {
+      "label": "Claude Code",
+      "engine": "cli-claude",
+      "programs": ["claude"],
+      "min_version": "2.0.0",
+      "install": "Install it from claude.com/claude-code",
+      "sign_in": "claude",
+      "models": [
+        {"id": "opus", "label": "Opus"},
+        {"id": "sonnet", "label": "Sonnet"},
+        {"id": "haiku", "label": "Haiku"}
+      ]
+    },
+    "codex": {
+      "label": "Codex",
+      "engine": "cli-codex",
+      "programs": ["codex"],
+      "min_version": "0.162.0",
+      "install": "Install it with npm install -g @openai/codex",
+      "sign_in": "codex login",
+      "models": []
+    },
+    "cursor": {
+      "label": "Cursor",
+      "engine": "cli-cursor",
+      "programs": ["cursor-agent", "agent"],
+      "min_version": "2026.10.0",
+      "install": "Install it with curl https://cursor.com/install -fsS | bash",
+      "sign_in": "agent login",
+      "models": [
+        {"id": "auto", "label": "Auto"}
+      ]
+    }
+  }
+}

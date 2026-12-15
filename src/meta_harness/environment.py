@@ -72,6 +72,9 @@ MH_JIRA_TOKEN = Setting("MH_JIRA_TOKEN")
 MH_LABEL_WATCH_SECONDS = Setting("MH_LABEL_WATCH_SECONDS", "300")
 # How long a read through the edge may take before it counts as slow (edge/slow.py).
 MH_EDGE_SLOW_READ_SECONDS = Setting("MH_EDGE_SLOW_READ_SECONDS", "0.5")
+# on: work runs on the coding tools installed and signed in on this machine (local_clis/). Any value but on or off
+# stops the service: a tool runs as the person signed in to it.
+MH_LOCAL_TOOLS = Setting("MH_LOCAL_TOOLS", "off")
 MH_OPERATOR_KEY = Setting("MH_OPERATOR_KEY")
 MH_PLANNER_URL = Setting("MH_PLANNER_URL")
 # The deployment's own Google Cloud project. The cost service keeps only its rows of the bill, and queries from it.
@@ -93,11 +96,15 @@ MH_TASKS_URL = Setting("MH_TASKS_URL")
 MH_TASK_API_KEY = Setting("MH_TASK_API_KEY")
 MH_VERSION = Setting("MH_VERSION")
 MH_ZONE = Setting("MH_ZONE")
+# Where this process looks for programs, and the person's shell, whose own PATH an installed tool is found on
+# (local_clis/detect.py).
+PATH = Setting("PATH")
 RUNS_DIR = Setting("RUNS_DIR")
 # The most disk, in GB, one run may use: its workspace and reads, and what its container writes (disk_watch.py).
 RUN_DISK_LIMIT_GB = Setting("RUN_DISK_LIMIT_GB", "10")
 SANDBOX_GATEWAY_URL = Setting("SANDBOX_GATEWAY_URL", "http://host.docker.internal:8080")
 SANDBOX_HEARTBEAT_SECONDS = Setting("SANDBOX_HEARTBEAT_SECONDS", "2")
+SHELL = Setting("SHELL")
 TEMPORAL_ADDRESS = Setting("TEMPORAL_ADDRESS", "localhost:7233")
 TEMPORAL_NAMESPACE = Setting("TEMPORAL_NAMESPACE", "default")
 TEMPORAL_UI_URL = Setting("TEMPORAL_UI_URL", "http://localhost:8233")

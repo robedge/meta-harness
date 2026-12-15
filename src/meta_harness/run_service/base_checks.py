@@ -25,7 +25,7 @@ from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from meta_harness import db, fallback, prompts
-from meta_harness.run_service import events, sandbox
+from meta_harness.run_service import events, local_run, routing, sandbox
 from meta_harness import code_hosts
 from meta_harness.run_service.shared import ref_for
 from meta_harness import work
@@ -318,24 +318,34 @@ async def run_base_checks(request: BaseChecksRequest) -> BaseChecksResult:
     ref = ref_for(info.workflow_id)
     tag = f"[{run_id}]"
     progress: dict[str, Any] = {"base_checks": 0}
+    local = False
     try:
         await activities._beating(
             progress,
             _clone_at(tag, request.repo, request.commit, ref, run_id),
         )
-        await activities._beating(
-            progress,
-            activities._lease(
-                tag,
-                run_id,
-                ref,
-                request.image,
-                sandbox.Resources.from_profile(request.profile),
-                sandbox.services_for(request.profile),
-            ),
-        )
+        # A task whose runs are on a coding tool installed on this machine has its base checked here too, in the
+        # clone, with no sandbox (local_run.py).
+        local = request.profile.get("runner") == routing.LOCAL_RUNNER
+        if not local:
+            await activities._beating(
+                progress,
+                activities._lease(
+                    tag,
+                    run_id,
+                    ref,
+                    request.image,
+                    sandbox.Resources.from_profile(request.profile),
+                    sandbox.services_for(request.profile),
+                ),
+            )
         for command in mine:
-            code, output = await activities._beating(progress, sandbox.run_in(run_id, command, CHECK_SECONDS))
+            ran = (
+                local_run.check(sandbox.workspace_for(ref, run_id), command, CHECK_SECONDS)
+                if local
+                else sandbox.run_in(run_id, command, CHECK_SECONDS)
+            )
+            code, output = await activities._beating(progress, ran)
             shown = tail(output)
             await asyncio.to_thread(record, held_as, request.commit, command, code, shown)
             progress["base_checks"] += 1
@@ -344,7 +354,8 @@ async def run_base_checks(request: BaseChecksRequest) -> BaseChecksResult:
     finally:
         # Whatever stopped it, the checks not finished are another task's to run, and the sandbox goes.
         await asyncio.shield(asyncio.to_thread(let_go, held_as, request.commit, mine))
-        await asyncio.shield(activities._release(tag, run_id, ref))
+        if not local:
+            await asyncio.shield(activities._release(tag, run_id, ref))
     return await asyncio.to_thread(kept, held_as, request.commit, commands)
 
 

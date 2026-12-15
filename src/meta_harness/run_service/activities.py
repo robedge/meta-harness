@@ -42,6 +42,7 @@ calls cleanup_run, which revokes the grant and removes the per-run sandbox.
 import asyncio
 import contextlib
 import hashlib
+import signal
 from dataclasses import asdict, replace
 from decimal import Decimal
 from pathlib import Path
@@ -67,6 +68,7 @@ from meta_harness.run_service import (
     checks_again,
     events,
     harness_client,
+    local_run,
     pr_summary,
     provenance,
     provenance_headers,
@@ -378,7 +380,9 @@ async def run_harness(request: HarnessRequest) -> HarnessResult:
         request.candidate.label,
         int(info.heartbeat_timeout.total_seconds()) if info.heartbeat_timeout else 0,
     )
-    if not run_grants.gateway_key():
+    # A run on a coding tool installed on this machine has no sandbox and no grant (local_run.py).
+    local = local_run.is_local(request.candidate)
+    if not local and not run_grants.gateway_key():
         raise ApplicationError(
             "set GATEWAY_API_KEY in the worker's environment", type="HarnessConfigError", non_retryable=True
         )
@@ -426,6 +430,9 @@ async def run_harness(request: HarnessRequest) -> HarnessResult:
             ),
         )
     profile = request.candidate.profile
+    if local:
+        guided = await _beating(progress, _guidance(tag, request, ref)) if request.repo and request.guidance else ""
+        return await local_run.run(request, info.attempt, info.workflow_id, ref, progress, guided)
     box = await _beating(
         progress,
         _lease(tag, run_id, ref, image, sandbox.Resources.from_profile(profile), sandbox.services_for(profile)),
@@ -949,6 +956,11 @@ async def cleanup_run(run_id: str) -> CleanupResult:
     """
     ref = ref_for(activity.info().workflow_id)
     tag = f"[{run_id} cleanup]"
+    if local_run.was_local(ref, run_id):
+        # A run on an installed tool had no grant and no sandbox: its tool is ended, if it is still there.
+        if local_run.stop(ref, run_id, signal.SIGKILL):
+            print(f"{tag} ended the run's tool, which was still running", flush=True)
+        return CleanupResult(grant_spent_usd="0", sandbox_left="")
     spent = await _revoke_grant(tag, run_id)
     return CleanupResult(grant_spent_usd=spent, sandbox_left=await _release(tag, run_id, ref))
 
@@ -3292,6 +3304,13 @@ async def deliver_message(request: DeliverRequest) -> str:
     server that did not take it is said with NOT_TAKEN, which the workflow reads."""
     from meta_harness.run_service import harness_client
 
+    ref = ref_for(activity.info().workflow_id) if activity.in_activity() else ""
+    if ref and local_run.was_local(ref, request.run_id):
+        # A tool reads no message while it works. A stop ends it, and the work so far is the run's.
+        if request.message.when != "stop":
+            return f"{NOT_TAKEN}: a run on a coding tool installed on this machine takes no message while it works"
+        local_run.stop_path(ref, request.run_id).touch()
+        return "delivered" if local_run.stop(ref, request.run_id) else f"{NOT_TAKEN}: the run's tool has ended"
     box = await sandbox.find(request.run_id)
     if box is None:
         return f"{NOT_TAKEN}: no sandbox for {request.run_id} is running"

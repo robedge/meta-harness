@@ -98,9 +98,46 @@ def catalog() -> list[dict[str, Any]]:
     return _by_name(found)
 
 
+def local_catalog() -> list[dict[str, Any]]:
+    """The models of the coding tools installed and signed in on this machine (local_clis/), as `<engine>:<model>`,
+    when this deployment uses them: none otherwise. A tool is paid for by the person's own plan, so its models
+    have no token price. Read each time, since a tool can be signed out while the service runs."""
+    from meta_harness.local_clis import models as tool_models
+    from meta_harness.local_clis import tools
+
+    if not tools.enabled():
+        return []
+    rows = []
+    for tool in tool_models.listed():
+        # A tool that is not ready lists none, and keeps the config file's: a saved pair that names it stays one
+        # the page knows, and the run or the call says what the tool needs.
+        offered = tool["models"] or [
+            {**m, "pair": f"{tool['engine']}:{m['id']}"} for m in tools.every()[tool["tool"]].models
+        ]
+        rows += [
+            {
+                "name": model["pair"],
+                "engine": tool["engine"],
+                "model": model["id"],
+                "status": "active",
+                "input_per_1m": "0",
+                "output_per_1m": "0",
+                "label": f"{tool['label']}: {model['label']}",
+                "local": True,
+            }
+            for model in offered
+        ]
+    return rows
+
+
+def completions() -> list[dict[str, Any]]:
+    """Every model a job or a tier can name for a completions call: the priced ones, then the installed tools'."""
+    return [*catalog(), *local_catalog()]
+
+
 # Each catalog a job's models are picked from, by the name a job gives (config/ai_models.py's `Job.catalog`).
 CATALOGS: dict[str, Callable[[], list[dict[str, Any]]]] = {
-    "completions": catalog,
+    "completions": completions,
     "embedding": embedding_catalog,
     "speech": speech_catalog,
 }

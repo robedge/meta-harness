@@ -35,7 +35,7 @@ from meta_harness import auth
 from meta_harness.config import ai_models, images, programs, skills, store
 from meta_harness.config.classifiers import classifier_engines
 from meta_harness.config.kinds import KINDS, KNOWN_TOOLS, ConfigError, sandbox_ceiling, system_parallel
-from meta_harness.config.models import catalog, embedding_catalog
+from meta_harness.config.models import completions, embedding_catalog
 from meta_harness import inbound
 
 
@@ -134,7 +134,19 @@ def router(
     @api.get("/v1/config/models")
     def models(who: str = Depends(operator)) -> dict:
         """Every priced completions model a tier candidate can name, as <engine>:<model>."""
-        return {"models": catalog()}
+        return {"models": completions()}
+
+    @api.get("/v1/config/local-tools")
+    def local_tools(fresh: bool = Query(default=False), who: str = Depends(operator)) -> dict:
+        """The coding tools installed on this machine: whether this deployment uses them (`enabled`), and each
+        with its state, what to do when it is not ready, and the models it offers (local_clis/). fresh: check
+        each tool again now, not from what was last found."""
+        from meta_harness.local_clis import models as tool_models
+        from meta_harness.local_clis import tools
+
+        if not tools.enabled():
+            return {"enabled": False, "tools": []}
+        return {"enabled": True, "tools": tool_models.listed(fresh)}
 
     @api.get("/v1/config/embedding-models")
     def embedding_models(who: str = Depends(operator)) -> dict:

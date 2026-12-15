@@ -31,6 +31,7 @@ from typing import Any
 import httpx
 
 from meta_harness import environment, errors, prompts, remote, retrying, spend, user_keys
+from meta_harness.local_clis import tools as local_tools
 from meta_harness.work import Work
 
 STRUCTURED = "/v1/structured"
@@ -147,6 +148,8 @@ async def ask(
     if not name or engine == "none":
         raise NoModel(f"The {job} job has no model to ask.", "A sysadmin picks one under Configuration, AI models.")
     _checked(work, purpose or job)
+    if local_tools.is_local(engine):
+        return await _ask_tool(work, purpose or job, model, system, prompt, schema, timeout)
     url, key = _gateway()
     body = {
         "engine": engine,
@@ -186,6 +189,40 @@ async def ask(
         finish = result.get("finish_reason") if isinstance(result, dict) else "no answer"
         raise AiError(f"The model did not finish ({finish}).", finish=str(finish or ""))
     return Answer(data=data, model=model, usd=cost, raw=result)
+
+
+async def _ask_tool(
+    work: Work,
+    purpose: str,
+    model: str,
+    system: str | prompts.Prompt,
+    prompt: str | prompts.Prompt,
+    schema: dict[str, Any],
+    timeout: float,
+) -> Answer:
+    """ask's answer from a coding tool installed on this machine (local_clis/), for a model whose engine is one.
+    The tool is signed in as the person at the machine and their own plan pays, so the call is recorded with no
+    cost: the figure a tool prints is what the tokens would have cost by the token, not a charge.
+
+    Raises:
+        NoModel: The deployment uses no installed tools, or the tool is not ready.
+        AiError: The tool did not answer with what was asked.
+    """
+    from meta_harness.local_clis import ask as tool_ask
+
+    engine, _, name = model.partition(":")
+    try:
+        with work.run():
+            result = await asyncio.to_thread(tool_ask.ask, engine, name, system, prompt, schema, timeout)
+    except tool_ask.Failed as err:
+        raise AiError(err.what, err.do or "Try again.") from err
+    except (tool_ask.NotReady, local_tools.ToolsOff, local_tools.NoSuchTool) as err:
+        # Nothing can be asked until the tool is set up, as when a job has no model.
+        raise NoModel(err.what, err.do) from err
+    cost = "0"
+    used = [use for p in (system, prompt) if isinstance(p, prompts.Prompt) for use in p.uses]
+    spend.record(work, purpose, cost, model, used)
+    return Answer(data=result["data"], model=model, usd=cost, raw={"data": result["data"], "usd_cost": cost})
 
 
 def _text(given: str | prompts.Prompt) -> str:

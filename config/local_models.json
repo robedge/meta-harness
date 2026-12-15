@@ -1,0 +1,44 @@
+{
+  "version": "2026-12-15.1",
+  "classifier": {"engine": "none"},
+  "tiers": {
+    "easy": [
+      "harness:local-lean/cli-claude:sonnet",
+      "harness:local-lean/cli-codex:default",
+      "harness:local-lean/cli-cursor:default"
+    ],
+    "standard": [
+      "harness:local-lean/cli-claude:opus",
+      "harness:local-lean/cli-codex:default",
+      "harness:local-lean/cli-cursor:default",
+      "harness:local-lean/cli-claude:sonnet"
+    ],
+    "complex": [
+      "harness:local-careful/cli-claude:opus",
+      "harness:local-careful/cli-codex:default",
+      "harness:local-careful/cli-cursor:default",
+      "harness:local-careful/cli-claude:sonnet"
+    ]
+  },
+  "jobs": {
+    "plan": {
+      "profile": "local-plan",
+      "models": ["cli-claude:opus", "cli-codex:default", "cli-cursor:default"]
+    },
+    "plan_review": {
+      "profile": "local-review",
+      "models": ["cli-codex:default", "cli-claude:opus", "cli-cursor:default"]
+    },
+    "pr_review": {
+      "profile": "local-review",
+      "models": ["cli-claude:opus", "cli-codex:default", "cli-claude:sonnet", "cli-cursor:default"]
+    },
+    "size": {"models": ["cli-claude:haiku", "cli-codex:default", "cli-cursor:default"]},
+    "write": {"models": ["cli-claude:haiku", "cli-codex:default", "cli-cursor:default"]},
+    "report": {"models": ["cli-claude:haiku", "cli-codex:default", "cli-cursor:default"]},
+    "clean_up": {"models": ["cli-claude:haiku", "cli-codex:default", "cli-cursor:default"]},
+    "health_issue": {"models": ["cli-claude:haiku", "cli-codex:default", "cli-cursor:default"]},
+    "similar_goals": {"models": []},
+    "talk": {"models": []}
+  }
+}

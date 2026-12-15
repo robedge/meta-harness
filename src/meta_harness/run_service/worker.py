@@ -22,6 +22,7 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from meta_harness import charter, clients, fallback, local_repos, prompts
+from meta_harness.local_clis import tools as local_tools
 from meta_harness.outbound import rules as writing_rules
 from meta_harness import passes
 from meta_harness.run_service import events, provenance_headers, routing, run_folders
@@ -134,6 +135,12 @@ async def main() -> None:
         local_repos.check_settings()
     except RuntimeError as err:
         print(f"[worker] the local repo settings are not usable: {err}", flush=True)
+        sys.exit(1)
+    try:
+        if local_tools.enabled():
+            print("[worker] MH_LOCAL_TOOLS is on: runs may use the coding tools installed on this machine", flush=True)
+    except RuntimeError as err:
+        print(f"[worker] the local tools setting is not usable: {err}", flush=True)
         sys.exit(1)
     # Which settings fell back to their default (fallback.py), for what needs the operator. A report that cannot
     # be recorded is printed; the worker still starts.

@@ -89,8 +89,10 @@ def profiles() -> dict[str, dict[str, Any]]:
 
 @cache
 def _file_profiles() -> dict[str, dict[str, Any]]:
+    from meta_harness.local_clis import defaults
+
     loaded = json.loads(PROFILES_PATH.read_text(encoding="utf-8"))
-    return dict(loaded["profiles"])
+    return dict(defaults.with_profiles(loaded)["profiles"])
 
 
 def candidate(engine: str, model: str) -> Candidate:
@@ -113,6 +115,35 @@ def candidate(engine: str, model: str) -> Candidate:
     profile = {"name": profile_name, **known[profile_name]}
     profile["image"] = profile.get("image") or DEFAULT_IMAGE
     return Candidate(label=label, profile_name=profile_name, engine=inner_engine, model=inner_model, profile=profile)
+
+
+# A harness profile's `runner` when its runs are on a coding tool installed on this machine, with no sandbox
+# (run_service/local_run.py). A profile that names none runs pi in a per-run sandbox.
+LOCAL_RUNNER = "local"
+
+
+def runner_error(pair: Candidate) -> str | None:
+    """Why a pair's profile and engine cannot run together, or None when they can: an installed tool's engine
+    goes with a local profile, and the HTTP Gateway's with a sandbox profile."""
+    from meta_harness.local_clis import tools
+
+    local_profile = pair.profile.get("runner") == LOCAL_RUNNER
+    if tools.is_local(pair.engine) and not local_profile:
+        return (
+            f"{pair.label} names {pair.engine}, a coding tool installed on this machine, with the sandbox profile "
+            f"{pair.profile_name}: pair it with a profile whose runner is {LOCAL_RUNNER}"
+        )
+    if local_profile and not tools.is_local(pair.engine):
+        return (
+            f"{pair.label} names the local profile {pair.profile_name} with {pair.engine}, which is not a coding "
+            "tool installed on this machine: pair it with a sandbox profile"
+        )
+    if tools.is_local(pair.engine):
+        try:
+            tools.of_engine(pair.engine)
+        except tools.NoSuchTool as err:
+            return f"{pair.label}: {err}"
+    return None
 
 
 OUTPUT_LIMITS_PATH = REPO_ROOT / "config" / "output_limits.json"
@@ -276,6 +307,8 @@ def profile_errors(name: str, profile: dict[str, Any]) -> list[str]:
             value = resources.get(key) if isinstance(resources, dict) else None
             if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
                 errors.append(f"{name}: resources.{key} must be a positive number")
+    if profile.get("runner") not in (None, LOCAL_RUNNER):
+        errors.append(f"{name}: runner must be {LOCAL_RUNNER}, or left out for a per-run sandbox")
     services = profile.get("services")
     if services is not None and not (isinstance(services, list) and all(s in SANDBOX_SERVICES for s in services)):
         errors.append(f"{name}: services must be a list of {', '.join(SANDBOX_SERVICES)}, or left out")
@@ -299,7 +332,11 @@ def validate() -> list[str]:
     lines = []
     config = router().config
     for tier in config.tiers:
-        names = [candidate(c.engine, c.model).label for c in tier.candidates]
+        pairs = [candidate(c.engine, c.model) for c in tier.candidates]
+        wrong = [error for pair in pairs if (error := runner_error(pair))]
+        if wrong:
+            raise CandidateError(f"tier {tier.name}: " + "; ".join(wrong))
+        names = [pair.label for pair in pairs]
         thinking = getattr(tier, "thinking", None)
         level = getattr(thinking, "value", thinking)
         if level is not None and level not in THINKING_LEVELS:

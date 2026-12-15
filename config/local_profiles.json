@@ -1,0 +1,33 @@
+{
+  "version": "2026-12-15.1",
+  "profiles": {
+    "local-lean": {
+      "runner": "local",
+      "tools": ["read", "write", "edit", "ls", "find", "grep", "bash"],
+      "max_turns": 80,
+      "max_minutes": 45,
+      "skills": ["no-ai-slop2", "speak-simply", "design-and-scope"]
+    },
+    "local-careful": {
+      "runner": "local",
+      "tools": ["read", "write", "edit", "ls", "find", "grep", "bash"],
+      "max_turns": 200,
+      "max_minutes": 120,
+      "skills": ["no-ai-slop2", "speak-simply", "design-and-scope"]
+    },
+    "local-review": {
+      "runner": "local",
+      "tools": ["read", "ls", "find", "grep", "bash", "submit_review"],
+      "max_turns": 60,
+      "max_minutes": 30,
+      "skills": ["no-ai-slop2", "speak-simply", "design-and-scope"]
+    },
+    "local-plan": {
+      "runner": "local",
+      "tools": ["read", "ls", "find", "grep", "bash", "create_issue"],
+      "max_turns": 60,
+      "max_minutes": 30,
+      "skills": ["no-ai-slop2"]
+    }
+  }
+}

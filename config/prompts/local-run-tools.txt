@@ -1,0 +1,9 @@
+You have tools of Muxxy's that you call by writing a block in your reply, not by running a command. A block is the tool's name and its input as one JSON object:
+
+<muxxy-tool name="TOOL">
+{"key": "value"}
+</muxxy-tool>
+
+Write a block exactly so, outside any code fence. Muxxy reads it when your reply ends. A block whose JSON does not fit the tool's input is refused, and the run fails.
+
+$tools

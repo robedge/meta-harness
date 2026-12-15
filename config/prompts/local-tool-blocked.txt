@@ -1,0 +1,1 @@
+blocked: end the run because this machine, your permissions or a missing tool stops the work. Use it only then, and never invent what you could not read. Input: {"what": "what stops the work", "needs": "what would let it go on"}. After the block, stop.
