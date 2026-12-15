@@ -69,8 +69,37 @@ export interface AiModelsPage {
   embedding: string;
 }
 
+// A coding tool installed on this machine (Claude Code, Codex, Cursor), as the planner found it. state: ready,
+// missing, signed_out, too_old or unchecked. said: what to do when it is not ready. pair: what a model field holds.
+export interface LocalTool {
+  tool: string;
+  label: string;
+  engine: string;
+  state: string;
+  version: string;
+  said: string;
+  models: { id: string; label: string; pair: string }[];
+  models_said: string;
+}
+
+// enabled: whether this deployment runs on the installed tools at all (MH_LOCAL_TOOLS).
+export interface LocalTools {
+  enabled: boolean;
+  tools: LocalTool[];
+}
+
+const localTools = () =>
+  read<LocalTools>("/v1/config/local-tools", {
+    on: ["config"],
+    every: { ms: 60_000, why: "a tool is installed or signed in outside Muxxy, and no event says so" },
+  });
+
 // The config feature's calls; src/api.ts spreads them into `api`.
 export const configApi = {
+  localTools,
+  // Asks each tool again now. The answer is the list as it now stands.
+  checkLocalTools: () =>
+    send<LocalTools>("/v1/config/local-tools/check", { method: "POST" }, { shows: shows(localTools(), (found: LocalTools) => found) }),
   // max_sandboxes: the most sandboxes the deployment's VM holds, the ceiling on max_parallel; null when unset.
   // default_system_parallel: the slots a task policy that names no system_parallel keeps for system health.
   configKinds: () =>

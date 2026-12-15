@@ -455,6 +455,16 @@ make up                   # Postgres and the Temporal dev server
 make serve                # migrations, the console build, and every service
 ```
 
+To run on the coding tools you already have, with no model keys and no Docker, start everything with one
+command instead of the last two:
+
+```bash
+uv run mh local           # the database, Temporal, every service, a worker and the console
+```
+
+It finds Claude Code, Codex and Cursor on your machine and runs tasks and model calls on the ones that are signed
+in. It needs the Temporal CLI, Node, and Postgres 16 or Docker. Configuration, AI models shows each tool's state.
+
 Open http://127.0.0.1:8300. Locally, the console signs you in as
 `MH_CONSOLE_DEV_IDENTITY` from `.env`. Create a goal from **New goal**, or from the
 command line:

@@ -1,3 +1,4 @@
+import { LocalToolsPanel } from "./LocalToolsPanel";
 import { type ReactNode } from "react";
 import { ActionIcon, Badge, Button, Code, Group, MultiSelect, Stack, Text, Tooltip } from "@mantine/core";
 import { IconArrowDown, IconArrowUp, IconPlus, IconTrash } from "@tabler/icons-react";
@@ -148,6 +149,7 @@ export function AiModelsView({ staging: s, profileTools, models, classifiers }: 
 
   return (
     <Stack gap="lg">
+      <LocalToolsPanel />
       {failed && <Text size="sm" c="dimmed">The jobs could not be listed ({failed}). {READS_AGAIN}</Text>}
       {/* With no job rows, a refused save's reasons about jobs would show nowhere: they show here instead. */}
       {!page && <Reasons reasons={jobReasonTargets().flatMap((target) => s.reasons(target))} />}

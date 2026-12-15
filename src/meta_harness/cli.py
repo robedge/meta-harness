@@ -61,6 +61,19 @@ def migrate() -> None:
         click.echo(f"migrate: applied {migration.component}/{migration.name}")
 
 
+@main.command()
+@click.option("--port", default=8300, show_default=True, help="The port the console is served on.")
+def local(port: int) -> None:
+    """Run Muxxy on this machine: its database, Temporal, every service, a worker and the console.
+
+    Tasks and model calls run on the coding tools installed here (Claude Code, Codex, Cursor), signed in as you.
+    Ctrl-C stops everything this command started.
+    """
+    from meta_harness import local_stack
+
+    raise SystemExit(local_stack.run(port))
+
+
 @main.group()
 def events() -> None:
     """The event service: serve it, append to it, read and tail it."""
@@ -323,6 +336,13 @@ def _report_settings(events_client, service: str) -> None:
 def planner_serve(host: str, port: int) -> None:
     """Run the planner service. It sweeps every active goal every MH_PLANNER_SWEEP_SECONDS."""
     _check_event_key()
+    from meta_harness.local_clis import tools as local_tools
+
+    # The planner lists the installed tools and their models, and its model calls may go to them.
+    try:
+        local_tools.check_setting()
+    except RuntimeError as err:
+        raise click.ClickException(str(err)) from err
     import uvicorn
 
     from meta_harness.planner.service import create_app

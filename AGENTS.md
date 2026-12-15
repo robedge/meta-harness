@@ -62,6 +62,9 @@ is. Its Classes section lists the main classes.
   those. A new Google Cloud role the deploy needs goes in the platform stack
   in a pull request before the one that uses it.
 - Code names no model and no harness profile: they live in `config/`.
+- Code names no installed coding tool's program, version or model either: they live in
+  `config/local_tools.json`. A tool is found, asked and started only in `src/meta_harness/local_clis/`. A test
+  uses the stand-in in `tests/local_clis/fake_tool.py` and never the real tool.
 - A service calls an AI model through `ai.ask` (`src/meta_harness/ai.py`) and nothing else. It takes the `Work`
   the call is for, refuses work that named nobody to pay, checks the spend limits (`src/meta_harness/spend.py`),
   makes the call under the payer's keys and records its cost. A feature builds no gateway request and holds no
@@ -144,7 +147,11 @@ is. Its Classes section lists the main classes.
   method on `code_hosts.GitHub`. No other code calls GitHub's API except the GitHub tracker and the two token
   modules; `tests/test_code_host_callers.py` fails code that does.
 - Only the control plane writes to a code host. Nothing in a per-run sandbox
-  may hold a code-host credential or write where the host will run it. A
+  may hold a code-host credential or write where the host will run it. A run
+  on a coding tool installed on the machine (`MH_LOCAL_TOOLS=on`,
+  `docs/technical-design.md`, "Running on one machine") has no sandbox and
+  runs as the person at the machine, so the credential rule does not reach it.
+  It still pushes nothing: the worker publishes its work. A
   change to a workflow file is pushed only by `GitHub.publish`, and only
   once exactly that change has passed: a person's approval
   (`src/meta_harness/tasks/workflow_changes.py`), or at Assertive and YOLO a

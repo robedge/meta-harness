@@ -151,7 +151,7 @@ def offered(tool: Tool, fresh: bool = False) -> Offered:
         try:
             answer = Offered(_with_own_choice(ask(status.program)))
         except _Failed as err:
-            log.warning("could not ask %s for its models: %s", tool.label, err)
+            log.warning("could not ask %s for its models: %s", tool.label, err, extra={"problem": "outside"})
             said = f"{tool.label} did not list its models, so this list may be out of date. Check again."
             answer = Offered(held[1].models if held and held[1].models else tool.models, said)
             if held:

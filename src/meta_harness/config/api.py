@@ -148,6 +148,12 @@ def router(
             return {"enabled": False, "tools": []}
         return {"enabled": True, "tools": tool_models.listed(fresh)}
 
+    @api.post("/v1/config/local-tools/check")
+    def check_local_tools(who: str = Depends(operator)) -> dict:
+        """Checks each installed tool again now, after the person installed one or signed in, and answers as
+        the list above does. It changes nothing Muxxy keeps."""
+        return local_tools(fresh=True, who=who)
+
     @api.get("/v1/config/embedding-models")
     def embedding_models(who: str = Depends(operator)) -> dict:
         """Every priced embedding model, as <engine>:<model>: what compares a new goal with the open ones."""

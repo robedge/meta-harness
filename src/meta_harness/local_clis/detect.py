@@ -70,7 +70,11 @@ def search_path() -> str:
         if start != -1 and end != -1:
             found = out[start + len(PATH_START) : end].strip()
     except (OSError, subprocess.SubprocessError) as err:
-        log.warning("could not read the login shell's PATH, so tools are looked for on this process's: %s", err)
+        log.warning(
+            "could not read the login shell's PATH, so tools are looked for on this process's: %s",
+            err,
+            extra={"problem": "outside"},
+        )
     seen: list[str] = []
     for part in (*found.split(":"), *environment.PATH().split(":"), *MORE_DIRS):
         if part and part not in seen:
@@ -172,7 +176,7 @@ def check(tool: Tool) -> Status:
     try:
         found = program_of(tool)
     except _Failed as err:
-        log.warning("could not ask %s its version: %s", tool.label, err)
+        log.warning("could not ask %s its version: %s", tool.label, err, extra={"problem": "outside"})
         return status(UNCHECKED, could_not)
     if found is None:
         return status(MISSING, f"{tool.label} is not installed. {tool.install}, then check again.")
@@ -187,7 +191,7 @@ def check(tool: Tool) -> Status:
     try:
         signed_in = SIGNED_IN[tool.name](program)
     except _Failed as err:
-        log.warning("could not ask %s whether it is signed in: %s", tool.label, err)
+        log.warning("could not ask %s whether it is signed in: %s", tool.label, err, extra={"problem": "outside"})
         return status(UNCHECKED, could_not, version, program)
     if not signed_in:
         return status(

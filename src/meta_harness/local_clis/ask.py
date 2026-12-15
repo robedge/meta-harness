@@ -99,5 +99,6 @@ def ask(
         data = _object(ended.text or said)
         jsonschema.validate(data, schema)
     except (ValueError, jsonschema.ValidationError) as err:
-        raise Failed(f"{tool.label}'s answer is not the JSON object asked for: {str(err)[:300]}") from err
+        why = err.message if isinstance(err, jsonschema.ValidationError) else str(err)
+        raise Failed(f"{tool.label}'s answer is not the JSON object asked for: {why}") from err
     return {"data": data, "usd": str(ended.usd) if ended.usd is not None else "0"}

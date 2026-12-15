@@ -124,6 +124,7 @@ This is the usual path for a goal with a plan and automatic merging:
 | Console and edge | The web app, sign-in and the API's entry point | `console/`, `edge/` |
 | Harness image | pi, the harness server and Muxxy's extension | `images/harness-pi/` |
 | Egress proxy | Controls sandbox connections | `samples/temporal-run-task/egress-proxy/` |
+| Installed tools | Finds Claude Code, Codex and Cursor on the machine, lists their models, and runs tasks and model calls on them. Off unless `MH_LOCAL_TOOLS=on` | `local_clis/`, `run_service/local_run.py`, `local_stack.py` |
 | ai-api-unified | Model routing, provider access, and model and price data | the `ai-api-unified` repo |
 | HTTP Gateway | ai-api-unified over HTTP, with run grants and spend checks | the `ai-api-unified-http` repo |
 
@@ -405,6 +406,61 @@ container and deletes the run's folders, and keeps the harness log. The task fai
 next-candidate error, so no other model starts. Its record gives the use and the limit, and says to make the task write
 less or raise the setting. A bad value logs a warning and the default applies. A failed look is logged and tried at the
 next interval. The check runs at intervals, so a run can go over the limit between two looks.
+
+## Running on one machine
+
+Muxxy can run on one machine and do its work on the coding tools installed there: **Claude Code**, **Codex** and
+**Cursor**, each signed in as the person at the machine. `mh local` starts it. The flow from a goal to a merged pull
+request is the same one: only where the services run and what runs the agent differ.
+
+**Why.** A person who already pays for these tools can use Muxxy with no model provider's key, no HTTP Gateway and
+no Docker.
+
+**The switch.** `MH_LOCAL_TOOLS=on` turns it on, and it is off by default. Any other value stops the service. A
+production deployment never sets it, so nothing here changes how the cloud runs.
+
+**What it adds:**
+
+- **Finding the tools** (`local_clis/detect.py`): each tool in `config/local_tools.json` is looked for on the login
+  shell's PATH, asked its version, and asked whether it is signed in. None of that calls a model. A tool is
+  `ready`, `missing`, `signed_out`, `too_old` or `unchecked`, with what to do about it.
+- **Their models** (`local_clis/models.py`): Codex and Cursor list their own. Claude Code's are the config file's.
+  Every tool also offers `default`, which names no model and leaves the choice to the tool. The planner serves the
+  tools and their models as `GET /v1/config/local-tools`, and they join the models a job or a tier can be given.
+- **Model pairs:** a tool's engine starts with `cli-` (`cli-claude`, `cli-codex`, `cli-cursor`). A coding pair is
+  still `harness:<profile>/<engine>:<model>`, and its profile has `"runner": "local"`. Routing refuses a tool's
+  engine on a sandbox profile, and a gateway engine on a local one.
+- **Runs** (`run_service/local_run.py`): `run_harness` clones the repo as for any run, then starts the tool in the
+  run's workspace in place of a sandbox. The tool's output becomes the same run events pi's does, so the console,
+  the record and the workflow read a local run as any other. The workflow's steps do not change.
+- **Muxxy's own tools:** a review's verdict, a plan's drafts, `blocked` and `needs_work` are blocks the agent
+  writes in its reply, checked by the same rules as on pi (`local_clis/own_tools.py`).
+- **Single model calls:** `ai.ask` asks the tool for a JSON answer when the job's model is a tool's
+  (`local_clis/ask.py`), and checks it against the schema. It still takes a `Work`, refuses work with no payer and
+  records the call.
+- **First configuration:** the deployment's first models document comes from `config/local_models.json`, and
+  `config/local_profiles.json` adds the local profiles. Every job names every tool, and a run or a call moves past
+  a tool that is not ready, so one installed tool is enough. The person changes them on the AI models page, which
+  shows each tool's state.
+- **The launcher** (`local_stack.py`): `mh local` starts Postgres (its own programs, or Docker when they are
+  missing) and the Temporal dev server, applies the migrations, builds the console when it has no build, then
+  starts the five services and one worker. Ctrl-C stops what it started.
+
+**What a local run does not have:**
+
+- **No sandbox.** The tool runs as the person, with their files, network and logins. The rule that a run holds no
+  credential is a rule for sandbox runs. A local run is as trusted as the same tool started by hand.
+- **Limits by the tool's own settings.** A review or a plan runs read-only. A coding run may edit in its workspace.
+  No run may push: Claude Code is denied `git push` and `gh`, Codex runs in its workspace sandbox, and the
+  worker does every commit, push and merge, as for any run.
+- **No grant and no dollar cost.** The person's plan pays, so a run and a call are recorded with their tokens and a
+  cost of zero. Turn and time limits still end a run. Dollar limits never trip on local work.
+- **No messages mid-run.** A tool reads nothing while it works. Stop ends it, and the work so far is kept.
+- **No classifier.** The first configuration names none, so a task takes the default tier unless it is pinned.
+- **One family, no plan review.** A plan is reviewed by another model family, so a machine with one tool has none.
+
+Codex's and Cursor's command lines were written from their documented output and are tested against stand-ins
+only. Claude Code's is also tested against the real tool.
 
 ## Postgres
 
@@ -3979,6 +4035,8 @@ protect them. The VM's account can manage only secrets that start with `aiapi-`.
 ### Code and outside text
 
 - **Sandboxes** have no code-host, provider, REST API or Google Cloud credential.
+- **Local runs** (`MH_LOCAL_TOOLS=on`) have no sandbox: the tool runs as the person at the machine.
+  [Running on one machine](#running-on-one-machine) says what limits it.
 - **Code hosts:** only the control plane writes to them. App tokens cover one repo for up to an hour, and clone tokens
   are read-only. User tokens are broader. [Run lifecycle](#run-lifecycle) has the approval rules for pushes and
   merges.

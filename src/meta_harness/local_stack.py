@@ -1,0 +1,312 @@
+"""Muxxy on one machine, from one command: `mh local`.
+
+It starts what the services need (Postgres and the Temporal dev server), applies the migrations, builds the
+console when it has no build, then starts the five services and one worker, and stays in the foreground until
+Ctrl-C, which stops what it started. Runs and model calls go to the coding tools installed on this machine
+(local_clis/), signed in as the person at it, so nothing here needs a model provider's key or Docker.
+
+Every setting it gives the services is a default: one already in the environment, or in the repo's `.env`,
+wins. A Postgres the person names with MH_DATABASE_URL is used as it is and never started or stopped here.
+"""
+
+import contextlib
+import glob
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from meta_harness import environment, errors
+from meta_harness.local_clis import detect
+from meta_harness.run_service.paths import REPO_ROOT
+
+STACK = REPO_ROOT / "stack"
+HOST = "127.0.0.1"
+POSTGRES_PORT = 5444
+TEMPORAL_PORT = 7233
+# Each service and its port, in the order started: the edge last, since it forwards to the others.
+SERVICES = (("events", 8301), ("tasks", 8302), ("planner", 8303), ("scheduler", 8304), ("edge", 8300))
+START_SECONDS = 90.0
+STOP_SECONDS = 10.0
+# Where Postgres's programs are when they are not on the PATH: Debian's and Ubuntu's packages, Homebrew's kegs
+# and Postgres.app.
+POSTGRES_DIRS = (
+    "/usr/lib/postgresql/*/bin",
+    "/opt/homebrew/opt/postgresql@*/bin",
+    "/usr/local/opt/postgresql@*/bin",
+    "/Applications/Postgres.app/Contents/Versions/latest/bin",
+)
+# Who is signed in to the console, when the person named nobody: one operator, who is also the admin.
+LOCAL_IDENTITY = "you@muxxy.local"
+
+
+class CannotStart(errors.SettingError):
+    """Something `mh local` needs is missing from this machine, or did not start."""
+
+
+def _say(text: str) -> None:
+    print(f"[local] {text}", flush=True)
+
+
+def dot_env(path: Path) -> dict[str, str]:
+    """The settings in a `.env` file: `NAME=value` lines, with comments, blank lines and `export` left out."""
+    found: dict[str, str] = {}
+    if not path.is_file():
+        return found
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip().removeprefix("export ").strip()
+        name, equals, value = line.partition("=")
+        if not equals or not name or line.startswith("#"):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        found[name.strip()] = value
+    return found
+
+
+def settings(given: dict[str, str]) -> dict[str, str]:
+    """What the services are started with, beside this process's environment: `given` (the environment and the
+    `.env` file) over the defaults of a deployment on one machine."""
+    defaults = {
+        "MH_LOCAL_TOOLS": "on",
+        # The models are picked in the console, so they are read from the database.
+        "MH_CONFIG_SOURCE": "db",
+        "TEMPORAL_ADDRESS": f"localhost:{TEMPORAL_PORT}",
+        "RUNS_DIR": str(STACK / "runs"),
+        "MH_LOCAL_REPO_ROOTS": str(STACK / "repos"),
+        "MH_TASK_API_KEYS": "local:local-task-key",
+        "MH_TASK_API_KEY": "local-task-key",
+        "MH_SERVICE_KEYS": "local-service:local-service-key",
+        "MH_SERVICE_KEY": "local-service-key",
+        "MH_OPERATOR_KEYS": "local-operator:local-operator-key",
+        "MH_OPERATOR_KEY": "local-operator-key",
+        "MH_CONSOLE_DEV_IDENTITY": LOCAL_IDENTITY,
+        "MH_EVENTS_URL": f"http://{HOST}:8301",
+        "MH_TASKS_URL": f"http://{HOST}:8302",
+        "MH_PLANNER_URL": f"http://{HOST}:8303",
+    }
+    merged = {**defaults, **{name: value for name, value in given.items() if value}}
+    identity = merged["MH_CONSOLE_DEV_IDENTITY"]
+    merged.setdefault("MH_CONSOLE_OPERATORS", identity)
+    merged.setdefault("MH_CONSOLE_ADMINS", identity)
+    return merged
+
+
+def listening(port: int) -> bool:
+    """Whether something on this machine takes connections on the port."""
+    with contextlib.suppress(OSError), socket.create_connection((HOST, port), timeout=0.5):
+        return True
+    return False
+
+
+def program(name: str, more: tuple[str, ...] = ()) -> str | None:
+    """A program's path: on the PATH the coding tools are found on, or in one of the folders `more` names."""
+    found = shutil.which(name, path=detect.search_path())
+    if found:
+        return found
+    for pattern in more:
+        for folder in sorted(glob.glob(pattern), reverse=True):
+            if os.access(Path(folder) / name, os.X_OK):
+                return str(Path(folder) / name)
+    return None
+
+
+@dataclass
+class Stack:
+    """What this command started, so it can stop each."""
+
+    env: dict[str, str]
+    children: list[tuple[str, subprocess.Popen]] = field(default_factory=list)
+    # The folder of the Postgres this command started, to stop it, and pg_ctl's path.
+    postgres: tuple[str, str] | None = None
+
+    def start(self, name: str, argv: list[str], cwd: Path = REPO_ROOT) -> subprocess.Popen:
+        """Starts one long-running child, in a process group of its own, with its output in stack/<name>.log."""
+        log = open(STACK / f"{name}.log", "ab")  # noqa: SIM115 - the child keeps it; it closes with the child
+        child = subprocess.Popen(  # noqa: S603 - the arguments are this module's own
+            argv, cwd=cwd, env=self.env, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True
+        )
+        log.close()
+        self.children.append((name, child))
+        return child
+
+    def wait_for(self, name: str, child: subprocess.Popen, ready: Callable[[], bool]) -> None:
+        """Waits until a child is ready.
+
+        Raises:
+            CannotStart: It ended, or was not ready in time.
+        """
+        deadline = time.monotonic() + START_SECONDS
+        while time.monotonic() < deadline:
+            if ready():
+                return
+            if child.poll() is not None:
+                raise CannotStart(f"{name} stopped while it started.", f"Read {STACK / f'{name}.log'}.")
+            time.sleep(0.3)
+        raise CannotStart(f"{name} was not ready after {int(START_SECONDS)} seconds.", f"Read {STACK / f'{name}.log'}.")
+
+    def stop(self) -> None:
+        """Stops every child, last started first, then the Postgres this command started."""
+        for name, child in reversed(self.children):
+            if child.poll() is None:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(child.pid, signal.SIGTERM)
+        deadline = time.monotonic() + STOP_SECONDS
+        for name, child in reversed(self.children):
+            try:
+                child.wait(timeout=max(0.1, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(child.pid, signal.SIGKILL)
+                _say(f"{name} did not stop when asked, so it was ended")
+        self.children.clear()
+        if self.postgres:
+            pg_ctl, folder = self.postgres
+            subprocess.run([pg_ctl, "-D", folder, "-m", "fast", "-w", "stop"], capture_output=True, check=False)  # noqa: S603
+            self.postgres = None
+
+
+def _run(argv: list[str], env: dict[str, str], what: str, cwd: Path = REPO_ROOT) -> None:
+    """Runs one command to its end.
+
+    Raises:
+        CannotStart: It failed, with the end of what it said.
+    """
+    done = subprocess.run(argv, cwd=cwd, env=env, capture_output=True, text=True, check=False)  # noqa: S603
+    if done.returncode != 0:
+        said = (done.stderr or done.stdout).strip()[-600:]
+        raise CannotStart(f"Could not {what}: {said or f'it ended with code {done.returncode}'}")
+
+
+def start_postgres(stack: Stack) -> None:
+    """Gives the services a database: the one MH_DATABASE_URL names, else one already on the local port, else
+    one this command starts, from Postgres's own programs or, without them, with Docker.
+
+    Raises:
+        CannotStart: The machine has neither, or the database did not start.
+    """
+    if stack.env.get("MH_DATABASE_URL"):
+        _say("using the database MH_DATABASE_URL names")
+        return
+    pg_ctl, initdb = program("pg_ctl", POSTGRES_DIRS), program("initdb", POSTGRES_DIRS)
+    # Postgres refuses to run as root, so a root user's database comes from Docker.
+    if pg_ctl and initdb and os.geteuid() != 0:
+        folder = STACK / "postgres"
+        stack.env["MH_DATABASE_URL"] = f"postgresql://mh@{HOST}:{POSTGRES_PORT}/postgres"
+        if not (folder / "PG_VERSION").is_file():
+            _run([initdb, "-D", str(folder), "-U", "mh", "--auth=trust", "-E", "UTF8"], stack.env, "make the database")
+        if not listening(POSTGRES_PORT):
+            options = f"-p {POSTGRES_PORT} -c listen_addresses={HOST} -c unix_socket_directories="
+            start = [pg_ctl, "-D", str(folder), "-l", str(STACK / "postgres.log"), "-o", options, "-w", "start"]
+            _run(start, stack.env, "start Postgres")
+            stack.postgres = (pg_ctl, str(folder))
+        _say(f"Postgres on port {POSTGRES_PORT}, its files in {folder}")
+        return
+    stack.env["MH_DATABASE_URL"] = f"postgresql://mh:mh@{HOST}:{POSTGRES_PORT}/mh"
+    if listening(POSTGRES_PORT):
+        _say(f"using the Postgres already on port {POSTGRES_PORT}")
+        return
+    docker = program("docker")
+    if not docker:
+        raise CannotStart(
+            "This machine has no Postgres for Muxxy to start.",
+            "Install Postgres 16 (on a Mac: brew install postgresql@16) or Docker, or set MH_DATABASE_URL to a "
+            "database of your own. Then run mh local again.",
+        )
+    _run([docker, "compose", "up", "-d", "--wait", "postgres"], stack.env, "start Postgres with Docker")
+    _say(f"Postgres on port {POSTGRES_PORT}, in Docker")
+
+
+def start_temporal(stack: Stack) -> None:
+    """Starts the Temporal dev server, which keeps its workflows in stack/temporal.db from one start to the next.
+
+    Raises:
+        CannotStart: The `temporal` program is not installed, or the server did not start.
+    """
+    address = stack.env["TEMPORAL_ADDRESS"]
+    port = int(address.rpartition(":")[2] or TEMPORAL_PORT)
+    if listening(port):
+        _say(f"using the Temporal server already on {address}")
+        return
+    temporal = program("temporal")
+    if not temporal:
+        raise CannotStart(
+            "The temporal program is not installed.",
+            "Install it (on a Mac: brew install temporal; elsewhere: see docs.temporal.io/cli), then run mh local "
+            "again.",
+        )
+    argv = [temporal, "server", "start-dev", "--port", str(port), "--headless", "--log-level", "warn"]
+    child = stack.start("temporal", [*argv, "--db-filename", str(STACK / "temporal.db")])
+    stack.wait_for("Temporal", child, lambda: listening(port))
+    _say(f"Temporal on {address}")
+
+
+def build_console(env: dict[str, str]) -> None:
+    """Builds the console when it has no build. One that is built stays as it is: `make console` rebuilds it.
+
+    Raises:
+        CannotStart: npm is not installed, or the build failed.
+    """
+    console = REPO_ROOT / "console"
+    if (console / "dist" / "index.html").is_file():
+        return
+    npm = program("npm")
+    if not npm:
+        raise CannotStart(
+            "The console is not built, and npm is not installed to build it.",
+            "Install Node 22 or newer, then run mh local again.",
+        )
+    _say("building the console, which takes a minute the first time")
+    _run([npm, "ci", "--no-audit", "--no-fund", "--silent"], env, "install the console's packages", console)
+    _run([npm, "run", "build", "--silent"], env, "build the console", console)
+
+
+def run(port: int = 8300) -> int:
+    """Starts Muxxy on this machine and waits. Returns the exit code: 0 after Ctrl-C, 1 when it could not start
+    or one of its parts stopped."""
+    STACK.mkdir(exist_ok=True)
+    given = {**dot_env(REPO_ROOT / ".env"), **environment.for_child()}
+    env = environment.for_child({**settings(given), "PATH": detect.search_path()})
+    for name in ("RUNS_DIR", "MH_LOCAL_REPO_ROOTS"):
+        for folder in env[name].split(os.pathsep):
+            Path(folder).mkdir(parents=True, exist_ok=True)
+    stack = Stack(env)
+    # Ctrl-C and a plain stop both end what was started.
+    signal.signal(signal.SIGTERM, lambda *_: (_ for _ in ()).throw(KeyboardInterrupt()))
+    try:
+        start_postgres(stack)
+        start_temporal(stack)
+        _run([sys.executable, "-m", "meta_harness.cli", "migrate"], env, "apply the migrations")
+        build_console(env)
+        for name, at in SERVICES:
+            at = port if name == "edge" else at
+            child = stack.start(name, [sys.executable, "-m", "meta_harness.cli", name, "serve", "--port", str(at)])
+            stack.wait_for(name, child, lambda at=at: listening(at))
+        worker_log = STACK / "worker.log"
+        seen = worker_log.stat().st_size if worker_log.is_file() else 0
+        worker = stack.start("worker", [sys.executable, "-m", "meta_harness.run_service.worker"])
+        stack.wait_for("worker", worker, lambda: b"[worker] polling" in worker_log.read_bytes()[seen:])
+        for status in detect.check_all(fresh=True):
+            _say(f"{status.label}: ready, {status.version}" if status.state == detect.READY else status.said)
+        _say(f"Muxxy is running at http://{HOST}:{port}. Logs are in {STACK}. Press Ctrl-C to stop it.")
+        while True:
+            time.sleep(1)
+            ended = next(((name, child) for name, child in stack.children if child.poll() is not None), None)
+            if ended:
+                _say(f"{ended[0]} stopped with code {ended[1].returncode}. Read {STACK / f'{ended[0]}.log'}.")
+                return 1
+    except CannotStart as err:
+        _say(str(err))
+        return 1
+    except KeyboardInterrupt:
+        return 0
+    finally:
+        _say("stopping")
+        stack.stop()
