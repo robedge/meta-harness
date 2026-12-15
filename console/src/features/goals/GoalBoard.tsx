@@ -319,7 +319,9 @@ export function GoalBoard(props: {
     <SplitWindows issues={props.all ?? props.issues}>
       <SimpleGrid cols={{ base: 1, sm: 3, lg: 5 }} spacing="sm" mb="lg">
         {COLUMNS.map((c) => {
-          const cards = props.issues.filter((i) => column.get(i.ref) === c.key);
+          // A split issue whose parts run in its place has no card: its parts' cards do its work, each says
+          // what it was split from, and a card of its own would only follow them from column to column.
+          const cards = props.issues.filter((i) => !i.split_in_place && column.get(i.ref) === c.key);
           if (c.key === "stopped" && !cards.length) return null;
           return (
             <Stack key={c.key} gap="xs" data-testid={`column-${c.key}`}>

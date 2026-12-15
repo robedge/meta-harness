@@ -693,9 +693,11 @@ done, in Needs attention while a part needs a person, Stopped when a part stoppe
 Running while a part runs, In review while a part is in review, and Queued while its parts that are left only wait. In a paused goal its line says those parts are
 paused with the goal, and a task that holds for the pause is Queued, never Running. A paused goal's Board names its
 Running column Paused: it holds only runs finishing their step. Every unfinished card in a paused goal is labeled
-Paused, or Pausing while its run finishes its step (`shown_of` in `planner/board.py`). Its card says how its parts stand and names each that needs you. It offers that part's
-need (`need_ref`), and Undo split while none of its parts is at work ([Sizing and splitting
-issues](#sizing-and-splitting-issues)). The progress figure counts the parts and leaves the split issue out.
+Paused, or Pausing while its run finishes its step (`shown_of` in `planner/board.py`). The Board draws no card for a
+split issue whose parts run in its place (`split_in_place`): each part's card says what it was split from and offers
+its own need. Its Graph node says how its parts stand, names each that needs you and offers that part's need (`need_ref`). Undo split shows on its Table row and below the Board and the Graph while none of its parts is at work
+([Sizing and splitting issues](#sizing-and-splitting-issues)). The progress figure counts the parts and leaves the split
+issue out.
 
 **The Repos page** (`console/src/features/repos`) lists each repo with an open goal or a registry entry, a failing
 base first. Its Health tab reads `GET /v1/repos/health` (`planner/repo_health.py`): whether the base's newest
@@ -1695,7 +1697,7 @@ by the rule admission locks by, unless it stands alone (`splits.order`). The dra
 which the operator can edit. The split files each part with that line naming the issues the earlier parts became
 (`split_issue`). The tracker reads it, and the sweep holds the part until they close.
 
-A person can take a split back with Undo split on the split issue in Board, Graph or Table (`planner/undo_split.py`,
+A person can take a split back with Undo split below the Board or the Graph, or on the split issue's Table row (`planner/undo_split.py`,
 `POST /v1/goals/{id}/issues/undo-split`). Parts already done stay done. Each part not done is closed in its tracker as
 won't do (`close_unplanned`) after a comment "Taken back into <original>". Its waiting task is canceled, and it leaves
 the goal. The original loses its split and gets a comment naming the parts it took back. It runs as one task whatever
