@@ -93,7 +93,7 @@ import asyncio
 import itertools
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
@@ -159,6 +159,10 @@ with workflow.unsafe.imports_passed_through():
     from meta_harness.run_service.shared import (
         FollowUpsRequest,
         ALREADY_DONE,
+        ASKED_CHECKS,
+        ASKED_CONFLICT,
+        ASKED_FINDINGS,
+        ASKED_SECURITY,
         ALREADY_DONE_REASON,
         NEEDS_PERSON,
         needs_person,
@@ -193,6 +197,7 @@ with workflow.unsafe.imports_passed_through():
         PreparedRun,
         PublishRequest,
         PublishResult,
+        ReviewPolicy,
         RouteRequest,
         RouteResult,
         RunTaskInput,
@@ -307,6 +312,15 @@ SECURITY_ASKS = (
     "files, take it out."
 )
 
+# The patch behind which a fix round asked only for failed checks that changes nothing runs those checks once more at
+# the same head, and their result decides (RunTask._fix, _review_loop). A workflow from before it ends the loop there.
+CHECKS_AGAIN_PATCH = "fix-changed-nothing-checks-again"
+# Who makes a sent-back task's fix runs, as the status that sends it back to review records it (RunTask._fix_author):
+# a pair routed at the task's floor, above the tier its work was written at, or the pair that wrote it, when routing
+# gave none stronger. said.py FIXES_BY words each. A task whose floor is not above that tier records neither.
+FIXES_STRONGER = "stronger"
+FIXES_SAME = "same"
+
 
 @workflow.defn
 class RunTask:
@@ -333,6 +347,8 @@ class RunTask:
         self._workflow_approved = False
         # Set once a budget hold ended with no more budget: the task then ends, and never holds again.
         self._budget_ended = False
+        # Whether that hold was for the goal's budget, and how it ended (_no_grant). Data only.
+        self._ended_hold: tuple[bool, str] | None = None
         self._task_type = ""
         # The repos the task's runs read besides their own (TaskSpec.reads).
         self._reads: list[str] = []
@@ -348,7 +364,8 @@ class RunTask:
         # The kind and facts of how the task ends (said.py KINDS), set where its outcome is decided and read when
         # its status is written. Data only: no activity, timer or signal changes, so replay is unaffected.
         self._why: tuple[str, dict] | None = None
-        # The type of the error run_harness last raised: why a run that never ended stopped.
+        # Why the last run that never ended stopped: the type of the error run_harness raised, or, for a run that got
+        # no grant to start with, failures.NO_GRANT or GOAL_BUDGET_ENDED (_stopped_by, _no_grant).
         self._cause = ""
         # The cause of the last run's failure on Muxxy's side, once taking the run up again did not get it past
         # (failures.of_run); "" for any other end. Data only, set and read in the same step.
@@ -636,6 +653,12 @@ class RunTask:
         when it does."""
         self._why = (kind, {key: value for key, value in facts.items() if value not in (None, "", [], ())})
 
+    def _stopped_by(self, harness: HarnessResult | None) -> str:
+        """Why the last run stopped, as the `cause` fact of a stop whose cause differs from record to record
+        (failures.RECORDS_CAUSE): its end reason when it ended, else the type of the error it raised, or why it got
+        no grant to start with (_no_grant)."""
+        return harness.end_reason if harness is not None else self._cause
+
     def _holds(self) -> bool:
         """Whether this task holds for budget rather than ending when it runs out. Behind a patch: a workflow
         from before it ends, as it always did."""
@@ -703,8 +726,17 @@ class RunTask:
                 ended = _hold_ended(answer)
                 await self._budget_hold(False, f"{why}, and {ended}")
                 self._budget_ended = True
+                self._ended_hold = (for_goal, ended)
                 return None, limit
             limit = _raised(answer, limit)
+
+    def _no_grant(self, limit: Decimal) -> tuple[str, str]:
+        """Why a run got no grant, as the cause its stop records and the words of its reason: the goal's budget, when
+        the hold for it ended with none, else the task's spend limit. Data only, read from the hold's own end."""
+        held = self._ended_hold
+        if held is not None and held[0]:
+            return failures.GOAL_BUDGET_ENDED, f"the goal had no budget left for the task's runs, and {held[1]}"
+        return failures.NO_GRANT, f"the task spent its {usd(limit)} spend limit"
 
     async def _parallel_grant(
         self, picked: list[Candidate], limit: Decimal
@@ -906,11 +938,6 @@ class RunTask:
             else:
                 route_result = await self._route(prepared.prompt, floor, request.ceiling)
                 tier, candidates = route_result.tier, route_result.candidates
-                if self._task_id:
-                    self._route_no += 1
-                    await self._record(
-                        record_route, RouteRecord(self._task_id, self._route_no, floor, request.ceiling, route_result)
-                    )
             pending = list(candidates)
             # The paused run the next one goes on from, and whether its prompt says it was paused.
             resume_from, resumed = "", False
@@ -929,6 +956,11 @@ class RunTask:
                     request.goal_id, limit, spent, _need(attempts, "task"), f"run {len(attempts) + 1}"
                 )
                 if left is None:
+                    cause, spent_words = self._no_grant(limit)
+                    if cause == failures.GOAL_BUDGET_ENDED:
+                        # The hold was for the goal's budget, not the task's own limit (_no_grant).
+                        self._because("goal_budget_ended", ended=self._ended_hold[1] if self._ended_hold else "")
+                        raise _failed(spent_words, attempts)
                     self._because("spend_limit_used", usd=usd(limit), runs=len(attempts))
                     raise _failed(f"the task spent its {usd(limit)} spend limit after {len(attempts)} runs", attempts)
                 attempt = len(attempts) + 1
@@ -1011,9 +1043,7 @@ class RunTask:
                         attempts,
                     )
                 if decision == "final":
-                    self._because(
-                        "run_ended_for_good", run=attempt, cause=harness.end_reason if harness else self._cause
-                    )
+                    self._because("run_ended_for_good", run=attempt, cause=self._stopped_by(harness))
                     raise _failed(f"run {attempt} on {candidate.label} ended for good: {detail}", attempts)
             next_tier = self._escalation(route_result, request) if not prepared.pinned else None
             if next_tier is None:
@@ -1231,11 +1261,6 @@ class RunTask:
         attempts: list[Attempt] = list(earlier or []) if earlier and workflow.patched("parallel-runs-number-on") else []
         first = len(attempts) + 1
         route_result = await self._route(prepared.prompt, request.floor, request.ceiling)
-        if self._task_id:
-            self._route_no += 1
-            await self._record(
-                record_route, RouteRecord(self._task_id, self._route_no, request.floor, request.ceiling, route_result)
-            )
         picked = route_result.candidates[: request.attempts]
         share = (limit / len(picked)).quantize(Decimal("0.0001"))
         if self._goal_id and self._holds() and workflow.patched("parallel-goal-budget"):
@@ -1364,6 +1389,10 @@ class RunTask:
             number = next(numbers)
 
     async def _route(self, prompt: str, floor: str, ceiling: str) -> RouteResult:
+        """The router's tier and candidates for the task, between floor and ceiling, recorded as the task's next route
+        (record_route): every route its runs take is in its record, numbered on from the routes it had, and what reads
+        the task's tier reads the newest. The run loop, parallel attempts and a sent-back task's fix runs all route
+        here (_fix_author)."""
         info = workflow.info()
         result = await self._activity(
             route,
@@ -1380,6 +1409,9 @@ class RunTask:
             confidence,
             ", ".join(c.label for c in result.candidates),
         )
+        if self._task_id:
+            self._route_no += 1
+            await self._record(record_route, RouteRecord(self._task_id, self._route_no, floor, ceiling, result))
         return result
 
     async def _publish(
@@ -1390,7 +1422,15 @@ class RunTask:
         spent: Decimal,
         fix_round: int = 0,
         fixer: "_Loop | None" = None,
+        head: str = "",
+        asked: str = "",
+        checks: Sequence[str] = (),
+        review_round: int = 0,
     ) -> PublishResult:
+        """Publishes a run: the task's own, or a fix round's to its open pull request. head: a fix round's, the commit
+        the branch stood at before its run, so the round's summary says whether it changed anything. asked, checks and
+        review_round: what the fix round was asked to fix, which its summary records (PublishRequest). Data only: the
+        same activity runs, so a recorded history replays as it ran."""
         info = workflow.info()
         workflow.logger.info("%s: publishing run %s to %s", info.workflow_id, harness.run_id, prepared.repo)
         published = await self._push(
@@ -1407,6 +1447,10 @@ class RunTask:
                 fix_round=fix_round,
                 provenance=self._provenance.get(harness.run_id),
                 goal_id=self._goal_id,
+                head=head,
+                asked=asked,
+                checks=list(checks),
+                review_round=review_round,
             ),
             fixer,
         )
@@ -1451,9 +1495,10 @@ class RunTask:
                     continue
                 if checked.asked:
                     # Nobody is asked at this level. What is not passed is fixed, or the task ends and says why.
-                    ended = f"its security review gave no verdict: {checked.why}"
+                    # Each said without its own full stop, which the reason below puts after it.
+                    ended = f"its security review gave no verdict: {checked.why.rstrip('.')}"
                     if not checked.why:
-                        ended = f"a security review did not pass it: {checked.summary}"
+                        ended = f"a security review did not pass it: {checked.summary.rstrip('.')}"
                         # A result that says whether a fix run was left carries the task's own count, which a
                         # send-back does not start again. One from before that counts rounds within this push.
                         if checked.fix is False:
@@ -1469,6 +1514,7 @@ class RunTask:
                         self._because(
                             "workflow_change_no_verdict" if checked.why else "workflow_change_insecure",
                             files=list(published.files),
+                            cause=checked.cause,
                         )
                         raise ApplicationError(
                             f"it changed {names}, and {ended}. Nothing was pushed",
@@ -1500,7 +1546,9 @@ class RunTask:
         """Another model's security review of a change, when the goal's level leaves it to one: a workflow
         change by its digest, or, with pr_url, the pull request at the loop's head. It is a review run, so the
         task's spend limit holds, and it runs on the default branch, which the change's author cannot have
-        changed. A review that gives no verdict is no pass: it comes back with why."""
+        changed. A review that gives no verdict is no pass: it comes back with why, and with the cause its last run
+        stopped on as data the task's record keeps, unless that cause speaks of the task's own work
+        (failures.reviewer_cause)."""
         try:
             check = await self._activity(
                 security_prompt,
@@ -1519,16 +1567,13 @@ class RunTask:
             )
             if not check.prompt:
                 return check
-            policy = await self._activity(
-                review_policy,
-                f"{loop.author.engine}:{loop.author.model}",
-                start_to_close_timeout=RECORD_TIMEOUT,
-                retry_policy=PREPARE_RETRY,
-            )
+            policy = await self._review_policy(loop)
             why = "no other model can review it. A sysadmin can add one under AI models, Review a pull request"
+            cause = ""
             for reviewer in policy.reviewers:
                 if loop.left() <= 0 and not self._holds():
-                    return SecurityResult(asked=True, why=f"the task spent its {usd(loop.limit)} spend limit")
+                    spent = f"the task spent its {usd(loop.limit)} spend limit"
+                    return SecurityResult(asked=True, why=spent, cause=failures.NO_GRANT)
                 harness, detail = await self._loop_run(
                     loop,
                     check.prompt,
@@ -1555,24 +1600,36 @@ class RunTask:
                         retry_policy=RECORD_RETRY,
                     )
                 why = f"{reviewer.label} gave no verdict: {detail or 'it ended without one'}"
-            return SecurityResult(asked=True, why=why)
+                cause = failures.reviewer_cause(self._stopped_by(harness))
+            return SecurityResult(asked=True, why=why, cause=cause)
         except ActivityError as err:
             if isinstance(err.cause, CancelledError):
                 raise
             workflow.logger.warning(
                 "%s: the security review failed: %s", self._where(), err.cause or err, extra={"problem": "outside"}
             )
-            return SecurityResult(asked=True, why=capped(str(err.cause or err)))
+            cause = failures.reviewer_cause(getattr(err.cause, "type", None) or "")
+            return SecurityResult(asked=True, why=capped(str(err.cause or err)), cause=cause)
 
     async def _fix_rounds(self, loop: "_Loop") -> int:
         """How many fix runs the task policy allows."""
-        policy = await self._activity(
-            review_policy,
-            f"{loop.author.engine}:{loop.author.model}",
-            start_to_close_timeout=RECORD_TIMEOUT,
-            retry_policy=PREPARE_RETRY,
-        )
+        policy = await self._review_policy(loop)
         return policy.max_rounds
+
+    async def _review_policy(self, loop: "_Loop") -> ReviewPolicy:
+        """The task policy's review rules for the loop's pull request: its reviewers, its fix rounds and its waits. The
+        model that wrote the pull request never reviews it. The model that makes the loop's fix runs, when another
+        (a stronger model's, _fix_author), reviews only when no other model can, like the model of every run that
+        committed to the branch (activities.review_policy): its fixes land during the loop, and the reviewers are
+        read once for the whole loop. The one call of the activity, so every review, security review and check of
+        the work keeps that rule."""
+        writer = f"{loop.writer.engine}:{loop.writer.model}"
+        fixer = f"{loop.author.engine}:{loop.author.model}"
+        # One value, as every workflow from before the fix author could differ sent it, so its history replays.
+        args = [writer] if fixer == writer else [writer, fixer]
+        return await self._activity(
+            review_policy, args=args, start_to_close_timeout=RECORD_TIMEOUT, retry_policy=PREPARE_RETRY
+        )
 
     async def _security_fix(
         self, loop: "_Loop", from_run: str, published: PublishResult, checked: SecurityResult, round_no: int
@@ -1642,13 +1699,15 @@ class RunTask:
         info = workflow.info()
         state = await self._earlier_work()
         attempts = list(state.attempts)
+        # The route its fix runs took, when the task's floor is above the tier its work was written at (_fix_author).
+        routed: RouteResult | None = None
 
         def result(outcome: str, reason: str, published: PublishResult | None, spent: Decimal) -> RunTaskResult:
             workflow.logger.info("%s: resumed (%s), %s: %s", info.workflow_id, request.resume, outcome, reason)
             return RunTaskResult(
                 template=prepared.template,
                 prompt=prepared.prompt,
-                route=None,
+                route=routed,
                 attempts=attempts,
                 harness=None,
                 spent_usd=str(spent),
@@ -1685,11 +1744,19 @@ class RunTask:
                 self._go_on = await self._kept_work(request, prepared, state)
             return None, attempts
         loop = _Loop(request, prepared, state.author, state.published, limit, Decimal(0), attempts, None)
+        fixes_by, fixes, routed = await self._fix_author(loop, request, prepared, state)
+        # Whether the last review passed at the pull request's head, so that verdict stands and only its checks run
+        # again (`passed` below): the status says so (back_to_checks), and back_to_review is for a resume that reviews.
+        # Data only: the same status write runs with other words, so a recorded history replays as it ran.
+        keeps = request.resume != "merge" and bool(state.clean_head) and state.clean_head == loop.head
         await self._task_status(
             "running",
-            "its pull request is open again, back to its checks and review",
+            "its pull request is open again, back to its checks"
+            + ("; its last review passed at this commit and stands" if keeps else " and review")
+            + fixes_by,
             loop.published.pr_url,
-            kind="back_to_review",
+            kind="back_to_checks" if keeps else "back_to_review",
+            facts=fixes,
         )
         if request.resume == "merge":
             asked = f"an operator asked for the merge at {loop.head[:12]}"
@@ -1764,6 +1831,85 @@ class RunTask:
         workflow.logger.info("%s: goes on from the work of run %s on %s", where, kept, state.last_by.label)
         return kept, state.last_by
 
+    async def _fix_author(
+        self, loop: "_Loop", request: RunTaskInput, prepared: PreparedRun, state: ResumeState
+    ) -> tuple[str, dict[str, Any], RouteResult | None]:
+        """Who makes a sent-back task's fix runs: the pair that wrote its work, unless the task's floor is now above the
+        tier that pair was routed at, as when the Task Manager asked for a stronger model's fix rounds (fix_again).
+        Then the router the run loop asks gives a pair at the floor (_route, which records the route), and it makes
+        every fix run of the loop, at its tier's thinking level. The model that wrote the pull request still never
+        reviews it, and the new pair reviews only when no other model can (_review_policy).
+
+        When routing gives nothing stronger (no candidate above that tier, a ceiling below the floor, no key for the
+        tier's models), the pair that wrote it goes on, and the task never fails for it. Returns what the status that
+        sends the task back to review adds of it: in words for its reason, and as facts that name the pair and whether
+        it is stronger (FIXES_STRONGER, FIXES_SAME), which said.py words. And the route, when one was asked. A pinned
+        task runs its pin. Behind a patch, since a workflow from before it never routed here."""
+        if prepared.pinned or not _above(request.floor, state.author_tier, state.tiers):
+            return "", {}, None
+        if not workflow.patched("resumed-fixes-at-floor"):
+            return "", {}, None
+        wrote = loop.author
+        try:
+            routed = await self._route(prepared.prompt, request.floor, request.ceiling)
+        except ActivityError as err:
+            if isinstance(err.cause, CancelledError):
+                raise
+            self._log_unrouted(err)
+            facts = {"fixes": FIXES_SAME, "fixer": wrote.label, "floor": request.floor}
+            return f"; routing at the {request.floor} tier failed, so {wrote.label} fixes it", facts, None
+        if routed.candidates and _above(routed.tier, state.author_tier, routed.tiers):
+            loop.author, loop.thinking = routed.candidates[0], routed.thinking
+            workflow.logger.info(
+                "%s: its fix runs go to %s, routed at tier %s above %s's tier %s",
+                self._where(),
+                loop.author.label,
+                routed.tier,
+                wrote.label,
+                state.author_tier,
+            )
+            facts = {"fixes": FIXES_STRONGER, "fixer": loop.author.label, "tier": routed.tier}
+            return f"; its fix runs are on {loop.author.label}, routed at the {routed.tier} tier", facts, routed
+        # The route is the router's answer, recorded as any other: a ceiling or the tiers gave it no higher tier.
+        workflow.logger.info(
+            "%s: routing at tier %s gave tier %s, no higher than %s's, so that pair makes the fix runs",
+            self._where(),
+            request.floor,
+            routed.tier,
+            wrote.label,
+        )
+        facts = {"fixes": FIXES_SAME, "fixer": wrote.label, "floor": request.floor, "tier": routed.tier}
+        return f"; routing at the {request.floor} tier gave {routed.tier}, so {wrote.label} fixes it", facts, routed
+
+    def _log_unrouted(self, err: ActivityError) -> None:
+        """Logs a route a sent-back task's fix runs could not get, under the mark of its cause: a setting (no key for
+        the tier's models, a candidate that does not resolve), the HTTP Gateway, or Muxxy's own code. Each has its own
+        words, so System health tells them apart."""
+        unrouted, where = getattr(err.cause, "type", None) or "", self._where()
+        if unrouted == "HarnessConfigError":
+            workflow.logger.warning(
+                "%s: a setting kept the fix runs from a stronger model, so the model that wrote the work makes them: %s",
+                where,
+                err.cause or err,
+                extra={"problem": "setup", "fix_at": "config:tiers"},
+            )
+        elif unrouted == "GatewayRouteError":
+            workflow.logger.warning(
+                "%s: the HTTP Gateway did not route the fix runs to a stronger model, so the model that wrote the work "
+                "makes them: %s",
+                where,
+                err.cause or err,
+                extra={"problem": "outside"},
+            )
+        else:
+            workflow.logger.error(
+                "%s: routing the fix runs to a stronger model failed unexpectedly, so the model that wrote the work "
+                "makes them: %s",
+                where,
+                err.cause or err,
+                extra={"problem": "defect"},
+            )
+
     async def _review_loop(
         self,
         loop: "_Loop",
@@ -1778,12 +1924,7 @@ class RunTask:
         info = workflow.info()
         log = workflow.logger
         try:
-            policy = await self._activity(
-                review_policy,
-                f"{loop.author.engine}:{loop.author.model}",
-                start_to_close_timeout=RECORD_TIMEOUT,
-                retry_policy=PREPARE_RETRY,
-            )
+            policy = await self._review_policy(loop)
             loop.max_rounds = policy.max_rounds
             loop.merge_wait_minutes = policy.merge_wait_minutes
             fixes = 0
@@ -1817,13 +1958,18 @@ class RunTask:
                     resolves += 1
                 else:
                     fixes += 1
-                stopped = await self._fix(loop, loop.prompt_request("fix", conflict=True), fixes + resolves)
+                stopped = await self._fix(
+                    loop, loop.prompt_request("fix", conflict=True), fixes + resolves, asked=ASKED_CONFLICT
+                )
                 if stopped:
                     return "review_unresolved", stopped
             while True:
                 # Why a security review kept this round's clean pull request from merging, when one did.
                 insecure = ""
-                if base_first and not standing:
+                # The failed checks the last fix round was asked for and left unchanged (_fix, behind its patch): this
+                # wait runs them once more at the same head, so the base is not brought in first.
+                again, loop.again = loop.again, []
+                if base_first and not standing and not again:
                     brought = await self._activity(
                         bring_base,
                         BaseRequest(
@@ -1846,10 +1992,14 @@ class RunTask:
                         loop.head = brought.head_sha
                     elif brought.state == "conflict":
                         if resolves >= policy.max_rounds:
-                            self._because("conflict_unresolved", rounds=policy.max_rounds)
+                            self._because(
+                                "conflict_unresolved", rounds=policy.max_rounds, cause=_conflict_cause(clean_blocked)
+                            )
                             return "review_unresolved", _unresolved_conflict(clean_blocked, policy.max_rounds)
                         resolves += 1
-                        stopped = await self._fix(loop, loop.prompt_request("fix", conflict=True), fixes + resolves)
+                        stopped = await self._fix(
+                            loop, loop.prompt_request("fix", conflict=True), fixes + resolves, asked=ASKED_CONFLICT
+                        )
                         if stopped:
                             return "review_unresolved", stopped
                         continue
@@ -1864,6 +2014,7 @@ class RunTask:
                         task_id=self._task_id,
                         base=loop.published.base,
                         pr_url=loop.published.pr_url,
+                        again=again,
                     ),
                     start_to_close_timeout=CHECKS_TIMEOUT,
                     heartbeat_timeout=CHECKS_HEARTBEAT_TIMEOUT,
@@ -1890,6 +2041,17 @@ class RunTask:
                 # leaves it out of failed and lists it in inherited. So a pull request whose every failure is the
                 # base's has passed: no fix run is spent on it, and it goes on to its review. Data only: the same
                 # steps run for the same answer, so a recorded history replays as it ran.
+                # Run once more after a fix round asked only for them changed nothing, the checks decide: passed, the
+                # review runs; stopped, the stop goes to its owner, as above. Failed the same way, the loop ends with a
+                # cause of its own, which no review's findings are: the Task Manager gives a stronger model one try,
+                # then asks a person with the fix run's answer (supervisor/rules.py _parked).
+                still = [c.name for c in checks.failed if c.name in again] if checks.state == "failed" else []
+                if still:
+                    round_no = fixes + resolves
+                    self._because("checks_still_fail", round=round_no, checks=still, asked=ASKED_CHECKS)
+                    return "review_unresolved", (
+                        f"fix round {round_no} changed nothing, and {', '.join(still)} still failed at {loop.head[:12]}"
+                    )
                 if checks.state == "failed":
                     standing, clean_blocked = "", ""
                     fix = loop.prompt_request("fix", failed_checks=checks.failed)
@@ -1934,11 +2096,11 @@ class RunTask:
                             kind="reviewing",
                             facts={"round": reviews, **found},
                         )
-                    review, reviewer, why = await self._review(
+                    review, reviewer, (why, cause) = await self._review(
                         loop, policy.reviewers, reviews, previous, list(checks.passed), list(checks.inherited)
                     )
                     if review is None:
-                        self._because("review_no_verdict", round=reviews)
+                        self._because("review_no_verdict", round=reviews, cause=cause)
                         return "review_unresolved", f"review round {reviews} got no verdict: {why}"
                     # A round after the first: a new finding on code the round before passed, which no fix has
                     # touched since, is a follow-up and does not hold the merge.
@@ -2035,7 +2197,9 @@ class RunTask:
                         )
                 if base_first and fix.conflict:
                     if resolves >= policy.max_rounds:
-                        self._because("conflict_unresolved", rounds=policy.max_rounds)
+                        self._because(
+                            "conflict_unresolved", rounds=policy.max_rounds, cause=_conflict_cause(clean_blocked)
+                        )
                         return "review_unresolved", _unresolved_conflict(clean_blocked, policy.max_rounds)
                     resolves += 1
                 else:
@@ -2073,7 +2237,17 @@ class RunTask:
                         else "fixing_findings",
                         facts={"checks": [c.name for c in fix.failed_checks], "round": reviews},
                     )
-                stopped = await self._fix(loop, fix, fixes + resolves)
+                # What the round is asked to fix, which a round that changes nothing records (_fix). Data only.
+                asked = (
+                    ASKED_CONFLICT
+                    if fix.conflict
+                    else ASKED_CHECKS
+                    if fix.failed_checks
+                    else ASKED_SECURITY
+                    if insecure
+                    else ASKED_FINDINGS
+                )
+                stopped = await self._fix(loop, fix, fixes + resolves, asked=asked, review=reviews)
                 if stopped:
                     return "review_unresolved", stopped
         except ActivityError as err:
@@ -2212,7 +2386,7 @@ class RunTask:
                 purpose="a fix for the checks that failed after the merge",
             )
             if harness is None or harness.status != "FINISHED":
-                self._because("merge_checks_fix_unfinished", checks=failed)
+                self._because("merge_checks_fix_unfinished", checks=failed, cause=self._stopped_by(harness))
                 return (
                     "merge_checks_failed",
                     f"{reason}; {names} failed on the merge commit, and its fix did not finish: {detail}",
@@ -2263,7 +2437,9 @@ class RunTask:
                     outcome = "merge_checks_failed"
                 # A refusal of the security review keeps its kind: a person merges such a task, at every level.
                 if not (self._why and self._why[0] == "security_refused"):
-                    self._because("merge_fix_unresolved", checks=failed, **_pr_facts(merged_pr))
+                    # The cause the fix's own loop ended on, which the table reads (failures.RECORDS_CAUSE).
+                    cause = failures.wrapped_cause(*(self._why or ("", {})))
+                    self._because("merge_fix_unresolved", checks=failed, cause=cause, **_pr_facts(merged_pr))
                 return outcome, f"the fix for {names} after {merged_pr}: {reason}"
 
     async def _review_hold(self, loop: "_Loop", round_no: int, findings: list[dict], minutes: int) -> list[dict]:
@@ -2523,12 +2699,14 @@ class RunTask:
         previous: dict | None = None,
         passed_checks: list[str] | None = None,
         inherited: list[str] | None = None,
-    ) -> tuple[dict | None, str, str]:
+    ) -> tuple[dict | None, str, tuple[str, str]]:
         """One review round: each reviewer pair in order until one returns a verdict. previous is the round
         before's review, when it asked for changes: this round judges its findings first. passed_checks are
         the code host's checks that passed at this head, which the reviewer does not run again. inherited are
         the head's checks that failed and fail on the base too: the reviewer is told they do not hold the pull
-        request, as it is told of the base's failing standing checks."""
+        request, as it is told of the base's failing standing checks. With no verdict, it returns why: in words, and
+        as the cause the last reviewer run stopped on, data the task's record keeps unless that cause speaks of the
+        task's own work (failures.reviewer_cause)."""
         before = previous or {}
         prompt = await self._loop_prompt(
             loop.prompt_request(
@@ -2540,17 +2718,17 @@ class RunTask:
                 base_failing=[*await self._base_failing(), *(inherited or [])],
             )
         )
-        why = ""
+        why = cause = ""
         for reviewer in reviewers:
             if loop.left() <= 0 and not self._holds():
-                return None, "", f"the task spent its {usd(loop.limit)} spend limit"
+                return None, "", (f"the task spent its {usd(loop.limit)} spend limit", failures.NO_GRANT)
             harness, detail = await self._loop_run(
                 loop, prompt, reviewer, "review", thinking=None, purpose="a review of the pull request"
             )
             if harness is not None and harness.review:
-                return harness.review, reviewer.label, ""
-            why = f"{reviewer.label}: {detail}"
-        return None, "", why
+                return harness.review, reviewer.label, ("", "")
+            why, cause = f"{reviewer.label}: {detail}", failures.reviewer_cause(self._stopped_by(harness))
+        return None, "", (why, cause)
 
     async def _merge(self, loop: "_Loop", clean: str, asked_for: bool = False):
         """The merge after a clean review, when the goal allows it or an operator asked for it. Returns the
@@ -2622,7 +2800,7 @@ class RunTask:
                     "%s: the security review gave no verdict: %s", self._where(), checked.why, extra={"problem": "work"}
                 )
                 why = f"{said} The security review of {pr} gave no verdict, so it did not merge. The Task Manager takes it on."
-                self._because("security_no_verdict")
+                self._because("security_no_verdict", cause=checked.cause)
                 return MergeResult(state="unchecked", head_sha=loop.head, detail=why)
         merged = await self._activity(
             merge_pr,
@@ -2673,8 +2851,15 @@ class RunTask:
                 self._because("base_failing" if merged.checks == "inherited" else "merge_refused_by_github")
         return merged
 
-    async def _fix(self, loop: "_Loop", fix: LoopPromptRequest, round_no: int) -> str:
-        """One fix run on the pull request's branch, published to it. Returns why the loop must stop, or ""."""
+    async def _fix(self, loop: "_Loop", fix: LoopPromptRequest, round_no: int, asked: str = "", review: int = 0) -> str:
+        """One fix run on the pull request's branch, published to it. Returns why the loop must stop, or "".
+
+        asked: what the round was asked to fix (shared.ASKS), and review: the review round whose findings it fixes. Its
+        summary records them, with the failed checks by name, and a round that changes nothing is recorded with asked.
+        One asked only for failed checks does not stop the loop: behind a patch, the loop's next wait runs those
+        checks once more at the same head (loop.again), and their result decides. A fix run that finds nothing to
+        change has usually found that the check fails for a reason outside the change. A merge's own fix loop ends
+        as before."""
         if loop.left() <= 0 and not self._holds():
             self._because("fix_spend_used", round=round_no)
             return f"the task spent its {usd(loop.limit)} spend limit before fix round {round_no}"
@@ -2699,13 +2884,27 @@ class RunTask:
             resolved = f"its conflict with {loop.published.base} is resolved, and its checks and a review come next"
             await self._task_status("running", resolved, loop.published.pr_url, kind="conflict_resolved")
         if harness is None or harness.status != "FINISHED":
-            self._because("fix_unfinished", round=round_no)
+            self._because("fix_unfinished", round=round_no, cause=self._stopped_by(harness))
             return f"fix round {round_no} on {loop.author.label} did not finish: {detail}"
+        checks = [check.name for check in fix.failed_checks] if asked == ASKED_CHECKS else []
         republished = await self._publish(
-            loop.prepared, harness, loop.author, loop.spent, fix_round=round_no, fixer=loop
+            loop.prepared,
+            harness,
+            loop.author,
+            loop.spent,
+            fix_round=round_no,
+            fixer=loop,
+            head=loop.head,
+            asked=asked,
+            checks=checks,
+            review_round=review if asked == ASKED_FINDINGS else 0,
         )
         if not republished.pr_url or republished.commit == loop.head:
-            self._because("fix_changed_nothing", round=round_no)
+            checks_only = asked == ASKED_CHECKS and not loop.merge_fix
+            if checks_only and workflow.patched(CHECKS_AGAIN_PATCH):
+                loop.again = checks
+                return ""
+            self._because("fix_changed_nothing", round=round_no, **({"asked": asked} if asked else {}))
             return f"fix round {round_no} changed nothing"
         loop.head = republished.commit
         return ""
@@ -2769,7 +2968,8 @@ class RunTask:
             loop.request.goal_id, loop.limit, loop.spent, _need(loop.attempts, kind), what
         )
         if grant is None:
-            return None, f"the task spent its {usd(loop.limit)} spend limit"
+            self._cause, words = self._no_grant(loop.limit)
+            return None, words
         run_id = run_id_for(info.workflow_id, attempt)
         self._current_run_id = run_id
         harness, decision, detail, run_spent = await self._try(
@@ -2841,12 +3041,7 @@ class RunTask:
         to the repository can do the work: every blocking finding is such a step, or a clean verdict's summary is
         one, which is never taken as done. (False, "", "") when no other model could be asked: the task then fails
         as one that changed nothing always has."""
-        policy = await self._activity(
-            review_policy,
-            f"{loop.author.engine}:{loop.author.model}",
-            start_to_close_timeout=RECORD_TIMEOUT,
-            retry_policy=PREPARE_RETRY,
-        )
+        policy = await self._review_policy(loop)
         if not policy.reviewers:
             return False, "", ""
         prompt = await self._loop_prompt(loop.prompt_request("already_done", answer=harness.answer or ""))
@@ -3400,6 +3595,13 @@ def _refused(said: str, pr: str, merged: MergeResult, facts: dict[str, Any]) -> 
     )
 
 
+def _conflict_cause(clean_blocked: str) -> str:
+    """The cause a conflict its fix runs did not resolve records when a clean review is what the conflict kept from
+    merging: the same as a clean review with no fix round left for its conflict (failures.CAUSES), whose words its
+    reason has. "" for any other: the kind's own row reads it."""
+    return "clean_conflict_no_round" if clean_blocked else ""
+
+
 def _unresolved_conflict(clean_blocked: str, tries: int) -> str:
     """Why a loop ended on a conflict with the base that its conflict fixes did not resolve. It names the
     clean verdict the conflict kept from merging, when there is one, in the words the supervisor reads."""
@@ -3407,6 +3609,12 @@ def _unresolved_conflict(clean_blocked: str, tries: int) -> str:
     if clean_blocked:
         return f"{clean_blocked}, but the pull request conflicts with its base, and {tried}"
     return f"the pull request conflicts with its base, and {tried}"
+
+
+def _above(tier: str, other: str, tiers: list[str]) -> bool:
+    """Whether tier is above other among the router's tiers, lowest first. False when either is not one of them: a
+    pinned pair has no tier, and a history from before the tiers were read names none."""
+    return tier in tiers and other in tiers and tiers.index(tier) > tiers.index(other)
 
 
 def _earlier_rounds(attempts: list[Attempt]) -> int:
@@ -3431,7 +3639,10 @@ class _Loop:
     ) -> None:
         self.request = request
         self.prepared = prepared
+        # The pair that makes the loop's fix runs, and the pair that wrote the pull request, which never reviews it:
+        # the same pair, unless a sent-back task's fixes go to a stronger one (RunTask._fix_author).
         self.author = author
+        self.writer = author
         self.published = published
         self.head = published.commit
         self.limit = limit
@@ -3445,6 +3656,9 @@ class _Loop:
         self.merge_fix = False
         # How long a merge waits for the base's own checks, from the task policy; 0: it does not wait.
         self.merge_wait_minutes = 0
+        # The failed checks a fix round asked only for them left unchanged (RunTask._fix): the loop's next wait runs
+        # them once more at the same head, and their result decides.
+        self.again: list[str] = []
 
     def left(self) -> Decimal:
         return self.limit - self.spent

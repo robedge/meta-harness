@@ -51,12 +51,9 @@ def test_what_it_needs_of_a_person_is_the_step_that_lifts_its_cause():
     def needs(cause: str) -> list[dict]:
         return actions.for_goal(ACTIVE, [LINK], [_task(cause)])
 
-    [low] = needs(failures.CHECK_LIMIT_LOW)
-    assert (low["action"], low["asks"]) == ("open_task", "Fix it, then retry")
-    assert low["what"] == (
-        "Add a cache: Console web app stopped twice at its 10-minute time limit, and it usually takes 8 minutes, so "
-        "the limit is too low. Raise the check's time limit in the repo's workflow file, then retry the task."
-    )
+    # The repo's limit is asked about once for the repo (planner/check_limits.py), never for the task.
+    assert needs(failures.CHECK_LIMIT_LOW) == []
+    assert not actions.waits_on_operator(_task(failures.CHECK_LIMIT_LOW))
     for cause in (failures.CHECK_LIMIT_UNKNOWN, failures.CHECK_STOPPED):
         [retry] = needs(cause)
         assert retry["action"] == "retry" and retry["what"].endswith(

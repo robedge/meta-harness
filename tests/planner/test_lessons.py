@@ -231,6 +231,25 @@ def test_the_evidence_is_what_was_judged_fixed_dismissed_repaired_or_said():
     ]
 
 
+def test_a_check_that_stopped_then_passed_is_no_repaired_check():
+    """A check GitHub stopped, at its time limit or by a cancel, that passed when it ran again was never fixed by a
+    fix run: it teaches no rule. A failure beside such a stop still does."""
+    stopped = {"state": "stopped", "failed": [], "stopped": [{"name": "web", "stop": "time_limit"}]}
+    history = [
+        {"position": 1, "task_id": "t-1", "event_type": "pull_request_checks", "payload": stopped},
+        {"position": 2, "task_id": "t-1", "event_type": "pull_request_checks", "payload": {"state": "passed"}},
+        {
+            "position": 3,
+            "task_id": "t-2",
+            "event_type": "pull_request_checks",
+            "payload": {**stopped, "state": "failed", "failed": ["lint"]},
+        },
+        {"position": 4, "task_id": "t-2", "event_type": "pull_request_checks", "payload": {"state": "passed"}},
+    ]
+    found = lessons._evidence(Events(history), NOW)
+    assert [(i["task_id"], i["text"]) for i in found] == [("t-2", "lint")]
+
+
 @pytest.mark.db
 def test_a_waiting_rule_is_proposed_with_one_task_only(repo):
     with db.connect(autocommit=True) as conn:

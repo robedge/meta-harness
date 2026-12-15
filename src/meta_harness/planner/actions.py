@@ -21,6 +21,7 @@ from meta_harness import said as plain_words
 from meta_harness.health import destination
 from meta_harness.planner import (
     aside,
+    check_limits,
     goal_moves,
     intake,
     issue_repo,
@@ -237,9 +238,14 @@ def actionable(
         status = (task or {}).get("status")
         if wanted == "accept_fix" and suggestion:
             action = "accept_fix"
-        elif task and pr and failures.check_stop(task):
-            # Its review loop ended on a check that stopped, and no review has findings: the action is the one
-            # that lifts its cause, as a failed task's is. A stop Muxxy waits out asks nothing.
+        elif task and pr and failures.review_passed(task):
+            # Its review passed at its pull request's current commit, whatever its loop stopped on after: the need is
+            # the merge the Task Manager asks for. A Merge resolves a conflict first.
+            action = "merge"
+        elif task and pr and status == "review_unresolved" and not failures.left_findings(task):
+            # Its review loop stopped on a cause that left no review's findings, such as a check that stopped or a
+            # review that gave no verdict: the action is the one that lifts its cause, as a failed task's is. A stop
+            # Muxxy waits out asks nothing.
             action = after_failure(task)
             if not action:
                 continue
@@ -705,6 +711,7 @@ def for_goal(
     startable: bool = True,
     *,
     now: datetime | None = None,
+    limits: list[dict] | None = None,
 ) -> list[dict]:
     """What the goal needs from the operator now, from its records alone, each as the action a page offers:
     most urgent first, `MAX_FOR_GOAL` at most. No model has a say, so a page that lists goals (the Overview)
@@ -719,6 +726,9 @@ def for_goal(
     is offered only then: a start that finds nothing is refused.
 
     now: the time of the read, which decides how long the goal has stood still (stuck_issues).
+
+    limits: the repos whose time limit this goal's operator is asked to have raised (check_limits.for_goal), each as
+    its need.
 
     Each is what `actionable` answers, with the goal it is about (`goal_id`) and that goal's label, which
     splitting a held issue needs."""
@@ -801,6 +811,8 @@ def for_goal(
     found = for_scopes(missing or [], for_scope, goal) + found
     # A base branch that fails its checks, which this goal's operator is asked to have fixed (base_fix.py).
     found += for_bases(bases or [])
+    # A repo's time limit that is too low for a check, listed once for the repo (check_limits.py).
+    found += limits or []
     # Open issues that nothing moves on, in a goal that asks nothing: Muxxy has no next step for them.
     if stuck := stuck_issues(goal, links, tasks, found, plan, now or datetime.now(UTC)):
         found.append(stuck_need(stuck, tasks))
@@ -1080,16 +1092,20 @@ def base_said(base: dict) -> str:
     """What the operator is told of a failing base they are asked about (planner.base_fix's row). A failure of the
     code was rerun first, and a task can fix it. A check that stopped where the code is not to blame is said as the
     pull request's own stop is (said.py KINDS, by the cause the repair row keeps): which check, how often and why, in
-    the host's words when it gave some. A task to fix it is offered only when some check is the code's to fix."""
+    the host's words when it gave some. Which checks failed and which stopped is the one rule Repo health reads too
+    (base_repair.failed_and_stopped). A task to fix it is offered only when some check is the code's to fix. A time
+    limit that is too low is not among the row's checks here: it is the repo's limit, listed apart
+    (planner/base_fix.py needs_asking, planner/check_limits.py)."""
     from meta_harness.planner import base_fix
+    from meta_harness.run_service import base_repair
 
     count = len(base.get("checks") or [])
     name = str(base.get("repo") or "The repo").rsplit("/", 1)[-1]
     host = [check for check in base.get("checks") or [] if check.get("host")]
     if host:
         task = base_fix.for_a_task(base)
-        fixes = [str(check["command"]) for check in task if check.get("host")]
-        stops = [check for check in host if check not in task]
+        failed, stops = base_repair.failed_and_stopped(host)
+        fixes = [str(check["command"]) for check in failed]
         said_ = []
         if fixes:
             said_.append(
@@ -1105,8 +1121,6 @@ def base_said(base: dict) -> str:
         them = "them" if len(host) > 1 else "it"
         if task:
             said_.append(f"Rerun {them}, or start a task to fix {them}.")
-        elif any(check.get("cause") == failures.CHECK_LIMIT_LOW for check in stops):
-            said_.append(f"Raise the time limit in the repo's workflow file, then run {them} again.")
         else:
             said_.append(f"Run {them} again.")
         return " ".join(said_)
@@ -1171,10 +1185,45 @@ def waits_on_operator(task: dict, auto_merge: bool = False) -> bool:
         return asked and standing.get("situation") != "goal_not_active"
     status = task.get("status")
     ready = status == "ready" and bool(task.get("pr_url")) and not auto_merge
-    failed = status == "failed" and failures.of(task).lift != failures.WAIT
-    # A review loop that ended on a check that stopped during a GitHub Actions outage waits for Actions.
-    unresolved = status == "review_unresolved" and failures.check_stop(task) != failures.CHECKS_STOPPED_OUTSIDE
-    return bool(task.get("waiting_on")) or failed or unresolved or ready
+    # A failed task, and a review loop that stopped on a cause that left no review's findings, are the operator's by
+    # what lifts the cause: one Muxxy waits out is not, such as a check that stopped during a GitHub Actions outage
+    # or at a time limit that is too low (failures.Read.lift). A review that left findings always is.
+    stopped = _by_cause(task) and failures.of(task).lift != failures.WAIT
+    unresolved = failures.left_findings(task)
+    return bool(task.get("waiting_on")) or stopped or unresolved or ready
+
+
+def held_by_muxxy(task: dict) -> bool:
+    """Whether Muxxy holds a task whose review loop stopped, for something it watches, and sends it back itself with
+    nobody asked: its cause is one Muxxy waits out (failures.Read.lift WAIT) and names no outside system, and no
+    outside system holds it (needs.held_by, which says which one does). Its pull request stays open meanwhile. That is
+    a check whose time limit is too low, held until the repo's limit is raised (supervisor/rules.py _limit_low). The
+    Board places it as it places work an outside system holds, and says what it waits for (planner/board.py).
+
+    The Task Manager's word decides once it has looked since the task last changed, as for waits_on_operator: Muxxy
+    holds the task only while one of its owners has it (COUNTS_AS moving) and the task is not over, as it is once its
+    goal is canceled (rules.over)."""
+    from meta_harness.planner import needs
+
+    if task.get("status") != "review_unresolved" or needs.held_by(task):
+        return False
+    read = failures.of(task)
+    if read.lift != failures.WAIT or read.outside:
+        return False
+    standing = task.get("standing")
+    if not standing or moves.behind(standing, task):
+        return True
+    owner, situation = str(standing.get("owner") or ""), str(standing.get("situation") or "")
+    return COUNTS_AS.get(owner) == "moving" and not rules.over(owner, situation)
+
+
+def _by_cause(task: dict) -> bool:
+    """Whether the task's need is decided and worded by the cause it stopped on: it failed, or its review loop stopped
+    on a cause that left no review's findings (failures.left_findings) before a review passed at its pull request's
+    current commit (failures.review_passed), whose need is the merge."""
+    status = task.get("status")
+    stopped = status == "review_unresolved" and not failures.left_findings(task) and not failures.review_passed(task)
+    return status == "failed" or stopped
 
 
 def after_failure(task: dict) -> str:
@@ -1606,6 +1655,8 @@ ASKS = {
     "check_events": "Check the event service",
     # A repo's base branch fails its standing checks, and a goal that asks before it acts found it.
     "fix_base": "Fix the default branch",
+    # A check's time limit in a repo is too low, and tasks wait on it (check_limits.py): one task raises it.
+    check_limits.ACTION: "Raise the time limit",
     # The operator's GitHub connection lacks a scope Muxxy asks for (github_user.SCOPE).
     "grant_github": "Give a GitHub permission",
     # Muxxy found no repo for a goal that had none (repo_pick.py): its owner chooses them.
@@ -1632,7 +1683,7 @@ LIFT_ASKS = {
 
 def asks(need: dict, goal: dict, task: dict | None) -> str:
     """The need in a word or three, named for what is asked, since "needs you" alone says nothing."""
-    if need["action"] == "open_task" and ((task or {}).get("status") == "failed" or failures.check_stop(task or {})):
+    if need["action"] == "open_task" and _by_cause(task or {}):
         return LIFT_ASKS.get(failures.lift_of(task or {}), ASKS["open_task"])
     waiting = (task or {}).get("waiting_on")
     if need["action"] == "open_task" and waiting == "budget":
@@ -1760,6 +1811,9 @@ def said(need: dict, goal: dict, link: dict | None, task: dict | None, plan: dic
         return need.get("what") or "System health has a high-priority problem filed as an issue, waiting for a fix."
     if action == "fix_base":
         return need.get("what") or "The repo's default branch fails its checks in the sandbox."
+    if action == check_limits.ACTION:
+        # Worked out with the need (check_limits.said_of), from the same records every page reads.
+        return need.get("what") or "A check's time limit is too low in one of this goal's repos."
     if action == "accept_fix":
         return "The planner drafted a fix for gaps in this goal's plan. Accepting it makes a new plan version."
     if action == "build_plan":
@@ -1785,6 +1839,10 @@ def said(need: dict, goal: dict, link: dict | None, task: dict | None, plan: dic
     if action in ("raise_budget", WATCH_BUDGET):
         return _budget_said(goal, action == WATCH_BUDGET)
     pr = _pr(task)
+    if action == "merge" and failures.review_passed(task or {}):
+        # Its review passed, and its loop stopped on what its card says: the card's words, which ask for the merge.
+        stopped, goes_on = plain_words.failure(task or {})
+        return f"{name}: {stopped} {goes_on}"
     if action == "merge":
         if failures.of(task or {}).unreviewed:
             return f"{name}: no model could review {pr or 'its pull request'}. Review the change, then merge it."
@@ -1795,6 +1853,10 @@ def said(need: dict, goal: dict, link: dict | None, task: dict | None, plan: dic
         # A check of its pull request stopped, as its card says it. Retry sends it back through its review loop.
         stopped, _ = plain_words.failure(task or {})
         return f"{name}: {stopped} Retry starts the check again and goes on to the review."
+    if action == "retry" and (task or {}).get("status") == "review_unresolved":
+        # Its review loop stopped on a cause that left no review's findings, as its card says it.
+        stopped, _ = plain_words.failure(task or {})
+        return f"{name}: {stopped} Retry sends it back to review."
     if action == "retry":
         # What stopped it, by its diagnosis, as its card and the Task Manager say it. The button is the step.
         stopped, _ = plain_words.failure(task or {})
@@ -1825,8 +1887,9 @@ def said(need: dict, goal: dict, link: dict | None, task: dict | None, plan: dic
         return f"{name} waits on your answer."
     standing = (task or {}).get("standing") or {}
     situation = str(standing.get("situation") or "")
-    if action == "open_task" and failures.check_stop(task or {}):
-        # A check of its pull request stopped, and a person's step lets it go on, as its card says them.
+    if action == "open_task" and (task or {}).get("status") == "review_unresolved" and _by_cause(task or {}):
+        # Its review loop stopped on a cause that left no review's findings, such as a check that stopped, and a
+        # person's step lets it go on, as its card says them.
         stopped, goes_on = plain_words.failure(task or {})
         return f"{name}: {stopped} {goes_on}"
     if action == "open_task" and (task or {}).get("status") == "failed" and situation in STOPPED_OWN:

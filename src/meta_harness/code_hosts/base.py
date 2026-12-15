@@ -7,7 +7,7 @@ caller names none of the adapter's own.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +19,7 @@ from meta_harness import errors
 # for whose a check is read too (check_endings.py).
 from meta_harness.check_endings import (
     CANCELED as CANCELED,
+    ERRORED as ERRORED,
     FAILED as FAILED,
     LOST_RUNNER as LOST_RUNNER,
     NEEDS_ACTION as NEEDS_ACTION,
@@ -181,7 +182,8 @@ class CheckRun:
     actions_run: int | None = None
     # When it completed, as the code host says (ISO 8601); None while it runs or when the host does not say.
     completed_at: str | None = None
-    # Why a stopped check stopped: TIME_LIMIT, REPLACED, CANCELED, LOST_RUNNER, STALE, NOT_STARTED or NEEDS_ACTION.
+    # Why a stopped check stopped: TIME_LIMIT, REPLACED, CANCELED, LOST_RUNNER, STALE, NOT_STARTED, NEEDS_ACTION or
+    # ERRORED.
     # "" for a check that did not stop, and for one whose host gave a way of ending Muxxy does not know.
     stop: str = ""
     # The host's own words for the stop, such as "The job has exceeded the maximum execution time of 10m0s". "" when
@@ -198,6 +200,41 @@ class CheckRun:
     def succeeded(self) -> bool:
         """Whether it ran and succeeded: passed, and neither skipped nor neutral. What says a deploy deployed."""
         return self.ended == PASSED and not self.skipped and not self.neutral
+
+    @classmethod
+    def of_details(cls, check: Mapping[str, Any]) -> CheckRun:
+        """A check as CodeHost.check_details gives it, as check_runs gives the same run. A reader of what an operator
+        is shown of a commit's checks sums them with checks_state, so it counts them as every other reader does."""
+        return cls(
+            name=str(check["name"]),
+            status=str(check.get("status") or ""),
+            ended=check.get("ended"),
+            summary="",
+            completed_at=check.get("completed_at"),
+            stop=str(check.get("stop") or ""),
+            reason=str(check.get("reason") or ""),
+            limit_seconds=check.get("limit_seconds"),
+            skipped=bool(check.get("skipped")),
+            neutral=bool(check.get("neutral")),
+        )
+
+
+@dataclass(frozen=True)
+class WorkflowRun:
+    """A GitHub Actions workflow run on a commit: its id (what CheckRun.actions_run names), the workflow it is a run
+    of, the event that started it (pull_request, push, ...), its number, which orders the runs of one workflow, and
+    the branch or tag it ran for ("" when the host names none)."""
+
+    id: int
+    workflow: int
+    event: str
+    number: int
+    ref: str = ""
+
+
+# The events whose workflows a pull request closed and reopened runs again (CodeHost.restart_checks). A run started by
+# any other event, such as a push, is not run again by it.
+REOPEN_EVENTS = ("pull_request", "pull_request_target")
 
 
 # How a commit's checks stand together (ChecksState.state), as code_hosts.checks_state says it: pending (a check has
@@ -360,10 +397,21 @@ class CodeHost(Protocol):
     async def head_checks(self, repo: str, sha: str, base: str) -> ChecksState: ...
 
     # Closes and reopens an open pull request, which is GitHub's way to start its workflows again from nothing: a
-    # reopened pull request runs every workflow that runs on one, where a re-run needs a run to exist first. For a
-    # pull request whose required checks never started, as in a GitHub Actions outage. Leaves a pull request that
-    # is not open alone.
+    # reopened pull request runs every workflow that runs on one (REOPEN_EVENTS), where a re-run needs a run to exist
+    # first and runs the workflow files its run started with. For a pull request whose required checks never started,
+    # as in a GitHub Actions outage, and one whose base changed a workflow file its runs started before. Leaves a pull
+    # request that is not open alone. The commit keeps the old runs beside the new, and check_runs leaves them out
+    # once the new ones exist.
     async def restart_checks(self, repo: str, number: int) -> None: ...
+
+    # The newest commit on branch that changed a file in each place a workflow run's files are (WORKFLOW_PATHS): one
+    # for each place a commit changed, none for a branch whose history never changed one. Read only.
+    async def workflow_commits(self, repo: str, branch: str) -> list[str]: ...
+
+    # The GitHub Actions workflow runs on a commit, each once whatever its attempts: which event started each, for
+    # which checks a reopen starts again (REOPEN_EVENTS), and which run of a workflow is its newest for its event and
+    # its branch or tag, for which of the commit's check runs stand (check_runs). Read only.
+    async def workflow_runs(self, repo: str, sha: str) -> list[WorkflowRun]: ...
 
     # A pull request's state and head commit. Reads only, with `pull_requests: read`.
     async def read_pull_request(self, repo: str, number: int) -> PullRequest: ...

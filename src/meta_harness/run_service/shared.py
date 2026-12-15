@@ -217,6 +217,17 @@ class PublishRequest:
     # Whether the caller can wait for a person to approve a change to a workflow file. One that cannot, such as a
     # workflow from before they were asked, is refused: it would read the missing pull request as no change.
     can_wait: bool = False
+    # A fix round's: the commit the pull request's branch stood at before its fix run, so the round's summary records
+    # whether the run changed anything. Empty from a workflow that started before the publish took it: the summary is
+    # recorded as before, saying neither.
+    head: str = ""
+    # A fix round's: what it was asked to fix (ASKS), with the failed checks by name when it was asked for them and the
+    # review's round when it was asked for its findings. Its summary records them, so the next fix run is told this
+    # round even when it stored no new checks event (earlier_rounds.py). Empty from a workflow from before the publish
+    # took them: the summary is recorded as before.
+    asked: str = ""
+    checks: list[str] = field(default_factory=list)
+    review_round: int = 0
 
 
 @dataclass
@@ -395,6 +406,10 @@ class ChecksRequest:
     # The pull request, whose head tells the wait that a newer commit holds a stopped check. Empty from a workflow
     # that started before the wait read it: the head is then not read.
     pr_url: str = ""
+    # The failed checks a fix round asked only for them left unchanged: the wait runs each once more at this commit,
+    # although its one re-run for the task is used, to see whether it fails the same way (activities._settle). Empty
+    # from every other wait, and from a workflow that started before the wait took it.
+    again: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -478,6 +493,17 @@ NEEDS_PERSON_REASON = "Needs a person:"
 def needs_person(text: str | None) -> bool:
     """Whether a model's words say a person takes the step (NEEDS_PERSON_REASON), however it cased them."""
     return (text or "").strip().lower().startswith(NEEDS_PERSON_REASON.lower())
+
+
+# What a fix round was asked to fix: failed checks, a review's findings, a security review's findings, or a conflict
+# with the base. The record of a round that changed nothing names it with these, and said.py ASKED_FOR words each. A
+# fix round's summary records it too (pull_request_summary v3, whose schema lists ASKS), so a fix run is told every
+# earlier round, of every kind, in one list (earlier_rounds.py).
+ASKED_CHECKS = "checks"
+ASKED_FINDINGS = "findings"
+ASKED_SECURITY = "security"
+ASKED_CONFLICT = "conflict"
+ASKS = (ASKED_CHECKS, ASKED_FINDINGS, ASKED_SECURITY, ASKED_CONFLICT)
 
 
 @dataclass
@@ -589,6 +615,10 @@ class SecurityResult:
     # For a change that did not pass: whether the task had a fix run left for it, now taken
     # (security_review.take_fix). False: it is a person's to decide. None on a result from before this was kept.
     fix: bool | None = None
+    # With why: the cause the review's last run stopped on, as data the task's record keeps (failures.RECORDS_CAUSE).
+    # "" when nothing names one, for a cause that speaks of the task's own work (failures.reviewer_cause), and on a
+    # result from before this was kept.
+    cause: str = ""
 
 
 @dataclass

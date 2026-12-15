@@ -22,7 +22,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI
 
-from meta_harness import db, kept, owners
+from meta_harness import db, kept, owners, said
 from meta_harness.planner import base_fix, reach, repos, store
 from meta_harness.run_service import base_repair
 from meta_harness.supervisor.goals import goal_standing
@@ -36,6 +36,9 @@ ENDED = ("closed", "canceled")
 RERUN_DAYS = 7
 EVENTS_READ = 300
 RERUN = "rerun_checks"
+# How a base stands on the Repos page, its marker and the failing count: failing when a check failed, stopped when
+# every check that did not pass stopped where the code is not to blame, and passing otherwise. Only failing counts.
+PASSING, FAILING, STOPPED = "passing", "failing", "stopped"
 
 
 def _newest(events: Any, event_type: str) -> list[dict]:
@@ -67,24 +70,33 @@ def bases(events: Any) -> dict[str, dict]:
         checks = list(base["checks"].values())
         base["checks"] = checks
         base["failing"] = [c["command"] for c in checks if not c["passed"]]
-        base["state"] = "failing" if base["failing"] else "passing"
+        # A check in the sandbox fails or passes: only the code host's own checks stop (_with_host).
+        base["stopped"] = []
+        base["state"] = FAILING if base["failing"] else PASSING
         if not base["failing"]:
             base["goal_id"] = ""
     return found
 
 
 def _with_host(base: dict | None, kept: dict | None) -> dict | None:
-    """The base with the code host's own checks that fail there after a rerun, which hold every merge."""
+    """The base with the code host's own checks that did not pass there after a rerun. Which of them failed and which
+    stopped is the needs list's own rule (base_repair.failed_and_stopped), so the Repos page and its marker say what the
+    operator is asked about. A failure fails the base. A stop leaves it stopped, which counts as no failure: it is
+    listed apart, each with the sentence the Checks tab gives a pull request's stopped check (said.stopped_line_of). A
+    row with no checks kept reads as failing, as every row did before stops were told apart."""
     if kept is None or kept["state"] != base_repair.FAILED:
         return base
-    names = [str(check["name"]) for check in kept["checks"]]
-    had = base or {"checks": [], "failing": [], "goal_id": ""}
+    checks = kept["checks"] or []
+    failed, stopped = base_repair.failed_and_stopped(checks)
+    had = base or {"checks": [], "failing": [], "stopped": [], "goal_id": ""}
+    failing = [*had["failing"], *(str(check["name"]) for check in failed)]
     return {
         **had,
-        "state": "failing",
+        "state": FAILING if failing or not stopped else STOPPED,
         "commit": kept["commit_sha"],
-        "checks": [*had["checks"], *({"command": name, "passed": False, "on": "code_host"} for name in names)],
-        "failing": [*had["failing"], *names],
+        "checks": [*had["checks"], *({"command": str(c["name"]), "passed": False, "on": "code_host"} for c in checks)],
+        "failing": failing,
+        "stopped": [*had["stopped"], *({"command": str(c["name"]), "said": said.stopped_line_of(c)} for c in stopped)],
         "goal_id": kept["goal_id"] or had["goal_id"],
     }
 
@@ -100,13 +112,20 @@ def reruns(events: Any, repo_of: Callable[[str], str], now: datetime | None = No
         repo = repo_of(str(event.get("task_id") or ""))
         if not repo:
             continue
-        # "tests, lint failed on 1a2b3c4": the checks that were re-run, as the record says them.
-        names = str(payload.get("because") or "").split(" failed on ")[0]
-        for name in (n.strip() for n in names.split(",")):
-            if name:
-                counts = found.setdefault(repo.lower(), {})
-                counts[name] = counts.get(name, 0) + 1
+        for name in _rerun_names(payload):
+            counts = found.setdefault(repo.lower(), {})
+            counts[name] = counts.get(name, 0) + 1
     return found
+
+
+def _rerun_names(payload: dict) -> list[str]:
+    """The checks a re-run ran again: the names its event holds as data (remedy_applied v2,
+    run_service/checks_again.py record). An event from before them says them only in its words, "tests, lint failed on
+    1a2b3c4", which are read the way they were written then."""
+    if isinstance(payload.get("checks"), list):
+        return [str(name) for name in payload["checks"] if str(name)]
+    names = str(payload.get("because") or "").split(" failed on ")[0]
+    return [name for name in (n.strip() for n in names.split(",")) if name]
 
 
 def _after(event: dict, since: datetime) -> bool:
@@ -233,7 +252,7 @@ def gather(
                 # The outside system the base's failed checks are held by: they failed during its outage and
                 # count for nothing until they have run again (run_service/base_repair.py). None when not held.
                 "held_by": base_repair.held_by(key) or None,
-                "fix": _fix(name) if base and base["state"] == "failing" else None,
+                "fix": _fix(name) if base and base["state"] == FAILING else None,
                 # The slowest check: they run side by side, so the wait is its.
                 "usual_seconds": max(times.values()) if times else None,
                 "reruns": [{"check": c, "times": n} for c, n in sorted((rerun.get(key) or {}).items())],
@@ -247,7 +266,7 @@ def gather(
                 "alerts": alerts.get(key, 0),
             }
         )
-    return sorted(found, key=lambda r: (not (r["base"] and r["base"]["state"] == "failing"), r["repo"].lower()))
+    return sorted(found, key=lambda r: (not (r["base"] and r["base"]["state"] == FAILING), r["repo"].lower()))
 
 
 async def _shown(who: str) -> set[str] | None:
@@ -348,15 +367,18 @@ def register(
                 if ran:
                     deploys[key] = ran
         found = await asyncio.to_thread(gather, tasks, events, usual, deploys, every)
-        # A base whose failed checks an outage holds is not counted as failing (run_service/base_repair.py).
-        failing = sum(1 for r in found if r["base"] and r["base"]["state"] == "failing" and not r["held_by"])
+        # A base whose failed checks an outage holds is not counted as failing (run_service/base_repair.py), nor one
+        # whose checks only stopped (_with_host).
+        failing = sum(1 for r in found if r["base"] and r["base"]["state"] == FAILING and not r["held_by"])
         return {"repos": found, "failing": failing}, True
 
     @app.get("/v1/repos/health")
     async def repos_health(who: str = Depends(operator)) -> dict:
         """Each repo with an open goal or a registry entry, a failing base first: how its base stands, how long
         its checks usually take and which were re-run for failing by chance, the work there, the last change
-        its deploy check said was live, and its settings. `failing` counts the repos whose base fails."""
+        its deploy check said was live, and its settings. A base is passing, failing or stopped (_with_host): a
+        stopped one's checks stopped before they finished, each listed in `stopped` with how, and none failed.
+        `failing` counts the repos whose base fails, so a stopped one is not counted."""
         return await answers.answer_async(
             ("repos",),
             kept.audience(owners.asking_admin(), who),

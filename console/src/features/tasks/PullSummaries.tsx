@@ -1,6 +1,6 @@
 import { Badge, Group, Paper, Stack, Text, Tooltip } from "@mantine/core";
 import type { MhEvent } from "../../api";
-import { provenance, summariesOf, type PullSummary, type SummarySource } from "./summaries";
+import { provenance, roundTitle, summariesOf, type PullSummary, type SummarySource } from "./summaries";
 import { SubTitle } from "../../components/ui";
 import { Markdown } from "../../components/Markdown";
 
@@ -20,7 +20,7 @@ function SummaryCard({ summary }: { summary: PullSummary }) {
     <Paper withBorder p="sm" data-testid={`pull-summary-${summary.round}`}>
       <Stack gap={6}>
         <Group gap="xs" justify="space-between" wrap="nowrap">
-          <Text size="sm" fw={600}>{summary.round ? `Fix round ${summary.round}` : summary.heading || "Summary"}</Text>
+          <Text size="sm" fw={600}>{summary.round ? roundTitle(summary.round, summary.changed) : summary.heading || "Summary"}</Text>
           <SummaryBadge source={summary.source} />
         </Group>
         {summary.source !== "run" && <Text size="sm" c="orange.8">{says}</Text>}

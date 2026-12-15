@@ -118,7 +118,7 @@ def test_a_plan_saved_after_its_goal_was_read_is_asked_about(monkeypatch):
     from contextlib import nullcontext
 
     from meta_harness import db
-    from meta_harness.planner import base_fix, plan_review, suggestions
+    from meta_harness.planner import base_fix, check_limits, plan_review, suggestions
 
     saved = {"version": 2, "task_id": "t-2", "invalid": [], "gaps": [], "drafts": [{"name": "store"}]}
     monkeypatch.setattr(db, "session", lambda *_, **__: nullcontext(None))
@@ -127,6 +127,7 @@ def test_a_plan_saved_after_its_goal_was_read_is_asked_about(monkeypatch):
     monkeypatch.setattr(suggestions, "current", lambda goal_id: None)
     monkeypatch.setattr(plan_review, "marked", lambda goal_id, plan, goal: plan)
     monkeypatch.setattr(base_fix, "needs_asking", lambda goal: [])
+    monkeypatch.setattr(check_limits, "for_goal", lambda goal: [])
     read_before = {"id": "g-1", "status": "planning", "autonomy": "standard", "repos": ["o/r"], "plan_task_id": "t-2"}
     read_before |= {"budget_state": None, "label": "mh:g-1"}
 
@@ -351,6 +352,8 @@ INPUTS = {
     ),
     "a task's short name, which its need names": ("task_names_written",),
     "a failing base a goal's operator is asked about": ("base_fix_started", "needs_changed"),
+    # A task that waits on it changes with its status and standing, above.
+    "a repo's time limit that is too low, and the task that raises it": ("check_limit_raise_started", "needs_changed"),
     "the person's GitHub connection, model keys and settings": (
         "github_connected",
         "github_disconnected",

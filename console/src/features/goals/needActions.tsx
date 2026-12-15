@@ -208,6 +208,8 @@ export function HeldIssueAction({ goalId, issueRef, action, label, fallback, sho
 export type NeedAction =
   | "approve_plan" | "accept_fix" | "build_plan" | "merge" | "review" | "open_task" | "raise_budget" | "open_issue" | "fix_setting" | "fix_problem" | "check_events" | "check_health" | "file_health_issue" | "start_health_goal" | "fix_task_policy"
   | "settle_review" | "retry" | "split_or_run" | "fix_plan" | "answer_plan" | "fix_base" | "choose_issues" | "grant_github" | "no_repo_found" | "resume"
+  // A check's time limit that is too low in a repo, listed once for the repo (planner/check_limits.py).
+  | "raise_check_limit"
   // A watching goal its month's budget stopped (planner/actions.py WATCH_BUDGET), and a goal whose open issues
   // nothing moves (STUCK), whose button shows the goal's issues.
   | "raise_or_stop_watching" | "stuck_goal"
@@ -225,14 +227,16 @@ export function raisesGoalBudget(action: string | null | undefined): boolean {
 }
 // changes: for accept_fix, what the planner's fix changes in the plan, a line each.
 // changes: a fix's changes as a count for each kind. fixes: why the fix was drafted, each gap with what settles it.
-// rerun, link: for fix_base, whether its failed checks can be run again, and the page of the first one.
+// rerun, link, fixable: for fix_base, whether its failed checks can be run again, the page of the first one, and
+// whether a fix task can help (planner/actions.py _host_facts): false when every check that fails there stopped where
+// the code is not to blame. A need from before it was served shows Fix it.
 // search: for fix_problem and check_events, the words the Logs page looks for to show the problem.
 // scope, issues: for grant_github, the GitHub permission asked for and the refs of the issues held until it is given.
 // signature: for file_health_issue and start_health_goal, the problem its button files or starts a goal for.
 // awaited_id: for awaited_stopped, the goal that stopped, which its button opens.
 // key: the need's name in GET /v1/needs (planner/needs.py key_of). A link to the need and its Board card name it
 // by this key, so two needs with one action each open at their own card. None for a need read another way.
-export type Need = { key?: string; what: string; ref: string; action?: NeedAction | ""; task_id?: string; pr_url?: string; changes?: string[]; fixes?: { gap: string; change: string }[]; search?: string; rerun?: boolean; link?: string; scope?: string; issues?: string[]; signature?: string; label?: string; awaited_id?: string };
+export type Need = { key?: string; what: string; ref: string; action?: NeedAction | ""; task_id?: string; pr_url?: string; changes?: string[]; fixes?: { gap: string; change: string }[]; search?: string; rerun?: boolean; link?: string; fixable?: boolean; scope?: string; issues?: string[]; signature?: string; label?: string; awaited_id?: string };
 
 // Events the goal page listens for, so a need is resolved where it is shown: the plan's approval, and the
 // goal's settings (its budget).
@@ -367,15 +371,19 @@ export function NeedButton({ need, planning, goalId, label, onDone, away = false
         </Group>
       );
     // A base branch that fails its checks: run them again when they are the code host's, or start the task
-    // that fixes it.
+    // that fixes it, offered only when a check is the code's to fix (need.fixable). A base whose every check that
+    // did not pass stopped offers Rerun checks, then the stopped check's page.
     case "fix_base":
       return (
         <Group gap="xs">
           {need.rerun && <CommandButton command={GOAL.rerun_base} given={{ goal: goalId }} size="xs" color="teal" leftSection={<IconRefresh size={14} />} doing="Rerunning…" onDone={onDone} />}
-          <CommandButton command={GOAL.fix_base} given={{ goal: goalId }} size="xs" color="teal" variant={need.rerun ? "default" : "filled"} leftSection={<IconCheck size={14} />} doing="Starting the fix…" onDone={onDone} />
+          {need.fixable !== false && <CommandButton command={GOAL.fix_base} given={{ goal: goalId }} size="xs" color="teal" variant={need.rerun ? "default" : "filled"} leftSection={<IconCheck size={14} />} doing="Starting the fix…" onDone={onDone} />}
           {need.link && <Button size="xs" variant="default" component="a" href={need.link} target="_blank" rel="noreferrer">Open the check</Button>}
         </Group>
       );
+    // A check's time limit that is too low: start the one task that raises it.
+    case "raise_check_limit":
+      return <CommandButton command={GOAL.raise_check_limit} given={{ goal: goalId }} size="xs" color="teal" leftSection={<IconCheck size={14} />} doing="Starting the task…" onDone={onDone} />;
     // A service's setting that fell back to its default: the logs name it, the value and how to fix it.
     case "fix_setting":
       return <Button size="xs" variant="default" component={Link} to="/sysadmin/logs">Open the logs</Button>;

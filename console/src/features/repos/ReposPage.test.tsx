@@ -195,3 +195,82 @@ test("the last deploy is the deploy job's newest run on the default branch, whoe
   expect(box.getByRole("link", { name: "Deploy log" }).getAttribute("href")).toBe("https://github.com/acme/web/actions/runs/1");
   expect(box.queryByText(/cannot tell when a change goes live/)).toBeNull();
 });
+
+test("a deploy that stopped before it finished says so with no alarm, and only a failed one is red", async () => {
+  const deployed = { check: "deploy to Google Cloud", state: "stopped" as const, at: "2026-11-29T16:20:00Z", url: "https://github.com/acme/web/actions/runs/1", sha: "8eab9b4c0", title: "a change" };
+  serve([{ ...GREEN, live: null, deployed }]);
+  show();
+  const box = within(await screen.findByTestId("repo-health-acme/web"));
+  const said = box.getByText(/^The deploy stopped before it finished, /);
+  expect(said.getAttribute("style") ?? "").not.toContain("red");
+  expect(box.queryByText(/The deploy failed/)).toBeNull();
+});
+
+// A default branch whose only check that did not pass stopped on a lost runner, as the planner serves it: stopped, with
+// the server's sentence for how, and not failing.
+const STOPPED: RepoHealth = {
+  ...RED,
+  base: {
+    state: "stopped", commit: "4c1e9d0aaaa", checks: [{ command: "e2e", passed: false, on: "code_host" }], failing: [],
+    stopped: [{ command: "e2e", said: "Stopped before finishing: the runner lost communication with the server." }], goal_id: "g-1", found_by: "Add CSV export",
+  },
+  fix: null,
+};
+
+test("a default branch check that stopped shows as stopped in plain gray with the server's words, and is not counted as failing", async () => {
+  vi.stubGlobal("fetch", (url: string) => {
+    const body = url.startsWith("/v1/repos/health") ? { repos: [STOPPED, GREEN], failing: 0 } : {};
+    return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }));
+  });
+  show();
+
+  const box = within(await screen.findByTestId("repo-health-acme/api"));
+  const stopped = within(box.getByTestId("base-stopped"));
+  expect(stopped.getByText("These checks stopped on the default branch before they finished:")).toBeTruthy();
+  expect(stopped.getByText("e2e")).toBeTruthy();
+  expect(stopped.getByText("Stopped before finishing: the runner lost communication with the server.")).toBeTruthy();
+  expect(box.queryByText(/These checks fail/)).toBeNull();
+  expect(box.queryByText(/The checks passed/)).toBeNull();
+  // No alarm: no orange border, no fix offered.
+  expect(screen.getByTestId("repo-health-acme/api").getAttribute("style") ?? "").not.toContain("orange");
+  expect(box.queryByRole("link", { name: /Fix it|Open the fix task|Open the goal/ })).toBeNull();
+  // The marker says it stopped, in gray, and the sidebar counts no failing repo.
+  const markers = screen.getAllByTestId("repo-base");
+  for (const marker of [box.getByTestId("repo-base"), markers.at(-1)!]) {
+    expect(marker.textContent).toBe("1 check stopped on the default branch");
+    expect(marker.className + (marker.getAttribute("style") ?? "")).not.toMatch(/orange|green/);
+  }
+  expect(screen.queryByTestId("repos-failing")).toBeNull();
+});
+
+test("beside a failed default branch check, a stopped one is listed apart and only the failure is counted", async () => {
+  const both: RepoHealth = {
+    ...RED,
+    base: {
+      ...RED.base!,
+      stopped: [{ command: "e2e", said: "Stopped at its 10-minute time limit." }],
+    },
+  };
+  // A planner that counted the stopped base too is bound by the bases it marks failing (health.ts).
+  vi.stubGlobal("fetch", (url: string) => {
+    const body = url.startsWith("/v1/repos/health") ? { repos: [both, { ...STOPPED, repo: "acme/stopped" }], failing: 2 } : {};
+    return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } }));
+  });
+  render(
+    <MantineProvider theme={theme}>
+      <MemoryRouter>
+        <ReposPage />
+        <FailingCount />
+      </MemoryRouter>
+    </MantineProvider>,
+  );
+
+  const box = within(await screen.findByTestId("repo-health-acme/api"));
+  expect(box.getByText("These checks fail on the default branch:")).toBeTruthy();
+  expect(box.getByText("npm test")).toBeTruthy();
+  const stopped = within(box.getByTestId("base-stopped"));
+  expect(stopped.getByText("These checks stopped before they finished:")).toBeTruthy();
+  expect(stopped.getByText("Stopped at its 10-minute time limit.")).toBeTruthy();
+  expect(box.getByTestId("repo-base").textContent).toBe("1 check fails on the default branch, a fix is running");
+  expect((await screen.findByTestId("repos-failing")).textContent).toBe("1 failing");
+});

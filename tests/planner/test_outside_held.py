@@ -12,7 +12,7 @@ from meta_harness import said as plain_words
 from meta_harness import outside
 from meta_harness.edge import app as edge
 from meta_harness.planner import activity, needs, restart_checks_api
-from meta_harness.run_service import base_repair
+from meta_harness.run_service import base_repair, checks_again
 from meta_harness.code_hosts import CodeHostError
 from meta_harness.supervisor import ledger
 from meta_harness.tasks.store import list_tasks
@@ -164,8 +164,12 @@ def test_restart_checks_closes_and_reopens_the_pull_request_and_records_who_pres
     [(kind, payload, fields)] = emitted
     assert kind == "pull_request_checks_restarted" and payload == {"repo": "o/r", "number": 9, "head_sha": "a" * 40}
     assert fields == {"task_id": "t-1", "actor": "dave@example.com"}
-    # Kept as the Task Manager keeps its own, so it knows the checks were restarted at this commit.
-    assert (rows[0]["remedy"], rows[0]["finding"], rows[0]["outcome"]) == ("restart_checks", "a" * 40, "started")
+    # Recorded by the one function every restart goes through (checks_again.restart), in the shape it always had, so
+    # the Task Manager and the run's wait for its checks both know the checks were restarted at this commit.
+    [row] = rows
+    assert (row["remedy"], row["finding"], row["outcome"]) == ("restart_checks", "a" * 40, "started")
+    assert (row["goal_id"], row["of"], row["because"]) == ("g-1", None, "dave@example.com pressed Restart checks")
+    assert checks_again.restarted_at(row, "a" * 40)
 
 
 def test_restart_checks_is_refused_with_what_to_do_when_there_is_nothing_to_restart(pressed):

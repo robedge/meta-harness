@@ -254,7 +254,16 @@ export interface IssueProgress {
   pr_url: string | null;
   pr_state: "open" | "merged" | "closed" | null;
   // inherited: the failed checks that fail on the default branch too, which are not the change's to fix.
-  checks: { head_sha: string | null; state: "passed" | "failed" | "pending" | "none"; failed: string[]; inherited?: string[] } | null;
+  // stopped: the checks that stopped before they finished, which are no failure of the change. replaced: a newer
+  // commit holds the checks (head), whose own record comes once they end (planner/progress.py pull_request_view).
+  checks: {
+    head_sha: string | null;
+    state: "passed" | "failed" | "pending" | "none" | "stopped" | "replaced";
+    failed: string[];
+    inherited?: string[];
+    stopped?: string[];
+    head?: string | null;
+  } | null;
   // Whose words the pull request description's opening summary is: the run's own, or a fallback the
   // meta-harness wrote from its record of the run or from the branch's files. Null when none was recorded.
   summary_source?: "run" | "recorded" | "files" | null;
@@ -310,6 +319,8 @@ export interface IssueProgress {
   // what removing it does, whether a set-aside issue offers its button and what it says, and where work found already done is.
   column?: BoardColumn;
   says?: string;
+  // Whether its card shows says under its status, decided by the planner: only a line that adds to the status does.
+  says_shown?: boolean;
   // A model works on its task now (shown.working): its run, a review or a fix round, in Running or In review.
   at_work?: boolean;
   split_in_place?: boolean;
@@ -633,6 +644,8 @@ export const goalsApi = {
   // The planner's suggested fix for the plan: make it the plan's next version, or leave it behind.
   // Start the task that fixes a base branch this goal's tasks found failing its checks.
   fixBase: (id: string) => send<{ goal_id: string; started: string[] }>(`/v1/goals/${id}/base-fix`, { method: "POST" }, { changes: [{ kinds: ["task", "goal", "needs"], goal: id }] }),
+  // Start the task that raises a check's time limit that is too low in one of this goal's repos.
+  raiseCheckLimit: (id: string) => send<{ goal_id: string; started: string[] }>(`/v1/goals/${id}/check-limit`, { method: "POST" }, { changes: [{ kinds: ["task", "goal", "needs"], goal: id }] }),
   // Run the code host's failed checks on that base again.
   rerunBase: (id: string) => send<{ goal_id: string; rerun: Record<string, string[]> }>(`/v1/goals/${id}/base-rerun`, { method: "POST" }, { changes: [{ kinds: ["task", "goal", "needs"], goal: id }] }),
   acceptFix: (id: string) => send<GoalPlan>(`/v1/goals/${id}/suggestion/accept`, { method: "POST" }, { shows: planShown(id), changes: [{ kinds: ["plan", "goal", "needs"], goal: id }] }),

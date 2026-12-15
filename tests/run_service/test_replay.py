@@ -403,6 +403,22 @@ SCENARIOS = {
         "goal_id": "g-1",
         "checks": {"c0": ChecksResult(state="replaced", head="c5")},
     },
+    # After the fix-changed-nothing-checks-again patch: a fix round asked only for a failed check changes nothing, so
+    # the check runs once more at the same head. It fails the same way, and the loop ends on checks_still_fail.
+    "patched-fix-changed-nothing-checks-fail": {
+        "goal_id": "g-1",
+        "checks": {"c0": "failed"},
+        "checks_again": {"c0": "failed"},
+        "fix_commits": ["c0"],
+    },
+    # The same, with the check passing once more: the review runs, and the task ends ready.
+    "patched-fix-changed-nothing-checks-pass": {
+        "verdicts": [CLEAN],
+        "goal_id": "g-1",
+        "checks": {"c0": "failed"},
+        "checks_again": {"c0": "passed"},
+        "fix_commits": ["c0"],
+    },
 }
 
 

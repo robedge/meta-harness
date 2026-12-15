@@ -4,6 +4,11 @@ On 2026-12-14 GitHub stopped the console check of pull request #1675 at its 10-m
 the job, and its conclusion was only `cancelled`. Muxxy read the stopped check as a failed one and sent a fix run
 for it. The adapter reads the conclusion with what GitHub wrote on the job (its annotations), so a caller knows a
 stop from a failure. The answers faked here are GitHub's own, as this repo's checks got them.
+
+The reviewer of that work found two gaps, closed here. The adapter read one page of a job's annotations, and kept a
+read that found no note of GitHub's for good: a time-limit note on a later page, or one GitHub wrote after the first
+read, was read as no note. And a commit status that errored was read as failed, so it went to a fix run, though no
+step of the change failed and nothing can start it again.
 """
 
 import logging
@@ -12,9 +17,10 @@ from typing import Any
 
 import pytest
 
-from meta_harness import code_hosts
+from meta_harness import code_hosts, said
 from meta_harness.code_hosts import (
     CANCELED,
+    ERRORED,
     FAILED,
     LOST_RUNNER,
     NEEDS_ACTION,
@@ -26,6 +32,7 @@ from meta_harness.code_hosts import (
     TIME_LIMIT,
     CodeHostError,
 )
+from meta_harness.supervisor import failures
 
 CANCELED_SAID = "The operation was canceled."
 LIMIT_SAID = "The job has exceeded the maximum execution time of 10m0s"
@@ -46,7 +53,8 @@ def _note(message: str, path: str = ".github") -> dict:
 
 class GitHub:
     """GitHub's answers about one commit: its check runs, its commit statuses, and the annotations of each check
-    run by id, or an error for one that cannot be read. read: the check runs whose annotations were asked for."""
+    run by id, a page at a time as GitHub gives them, or an error for one that cannot be read. read: the check runs
+    whose annotations were asked for, once for each page."""
 
     def __init__(
         self, checks: list[dict], notes: dict[int, list[dict] | Exception], statuses: list | None = None
@@ -65,15 +73,33 @@ class GitHub:
         answer = self.notes.get(number, [])
         if isinstance(answer, Exception):
             raise answer
-        return answer
+        page, size = kwargs["params"]["page"], kwargs["params"]["per_page"]
+        return answer[(page - 1) * size : page * size]
 
 
 # Starts a fake GitHub with a commit's check runs, their annotations by id and its commit statuses.
 Start = Callable[..., GitHub]
 
 
+class Clock:
+    """The clock a read of notes is timed by, moved by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
 @pytest.fixture
-def github(monkeypatch: pytest.MonkeyPatch) -> Start:
+def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
+    found = Clock()
+    monkeypatch.setattr(code_hosts.github, "_clock", found)
+    return found
+
+
+@pytest.fixture
+def github(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> Start:
     monkeypatch.setattr(code_hosts.github, "_read_notes", {})
 
     def start(checks: list[dict], notes: dict | None = None, statuses: list | None = None) -> GitHub:
@@ -239,23 +265,107 @@ async def test_annotations_that_could_not_be_read_are_read_again(github: Start) 
     assert (await code_hosts.of().check_runs("o/r", "abc"))[0].stop == TIME_LIMIT
 
 
-async def test_a_commit_status_passes_fails_or_still_runs(github: Start) -> None:
+async def test_a_commit_status_passes_fails_stops_on_an_error_or_still_runs(github: Start) -> None:
+    """A status that errored is a stop: the system that posts it reported an error of its own. No GitHub Actions run
+    stands behind it, so nothing starts it again, and it goes to a person (failures.of_check), never to a fix run."""
     statuses = [
         {"context": "ci/a", "state": "success"},
-        {"context": "ci/b", "state": "failure"},
-        {"context": "ci/c", "state": "error"},
+        {"context": "ci/b", "state": "failure", "description": "2 tests failed"},
+        {"context": "ci/c", "state": "error", "description": "The build could not start"},
         {"context": "ci/d", "state": "pending"},
+        {"context": "ci/e", "state": "error"},
     ]
     github([], statuses=statuses)
 
     runs = await code_hosts.of().check_runs("o/r", "abc")
 
-    assert [(r.name, r.status, r.ended) for r in runs] == [
-        ("ci/a", "completed", PASSED),
-        ("ci/b", "completed", FAILED),
-        ("ci/c", "completed", FAILED),
-        ("ci/d", "in_progress", None),
+    assert [(r.name, r.status, r.ended, r.stop, r.reason, r.actions_run) for r in runs] == [
+        ("ci/a", "completed", PASSED, "", "", None),
+        ("ci/b", "completed", FAILED, "", "", None),
+        ("ci/c", "completed", STOPPED, ERRORED, "The build could not start", None),
+        ("ci/d", "in_progress", None, "", "", None),
+        ("ci/e", "completed", STOPPED, ERRORED, "", None),
     ]
+    details = {c["name"]: c for c in await code_hosts.of().check_details("o/r", "abc")}
+    assert [(details[n]["ended"], details[n]["stop"]) for n in ("ci/b", "ci/c")] == [(FAILED, ""), (STOPPED, ERRORED)]
+    found = {r.name: r for r in runs}
+    assert failures.of_check(found["ci/c"].ended, found["ci/c"].stop, startable=False) == failures.CheckFailure(
+        failures.OUTSIDE, failures.ASK_PERSON, failures.CHECK_STOPPED
+    )
+    assert failures.of_check(found["ci/b"].ended, found["ci/b"].stop).step == failures.FIX_RUN
+    assert said.stopped_line(ERRORED, found["ci/e"].reason) == (
+        "Stopped before finishing: the system running it reported an error."
+    )
+
+
+async def test_a_time_limit_note_on_a_later_page_of_annotations_is_read(github: Start) -> None:
+    """A job's steps wrote 150 notes on the repo's files before GitHub wrote its own as it stopped the job."""
+    lint = [_note(f"Line too long ({n})", path="src/app.py") for n in range(150)]
+    host = github([_check(7, "lint", "cancelled")], {7: [*lint, _note(LIMIT_SAID), _note(CANCELED_SAID)]})
+
+    [run] = await code_hosts.of().check_runs("o/r", "abc")
+
+    assert (run.ended, run.stop, run.reason, run.limit_seconds) == (STOPPED, TIME_LIMIT, LIMIT_SAID, 600)
+    assert host.read == [7, 7]
+
+
+async def test_a_job_with_more_notes_than_the_most_read_costs_that_many_calls_once(github: Start, clock: Clock) -> None:
+    most = code_hosts.github.NOTES_PAGES_MOST
+    lint = [_note(f"Line too long ({n})", path="src/app.py") for n in range(most * 100 + 1)]
+    host = github([_check(7, "lint", "failure")], {7: [*lint, _note("lost communication with the server")]})
+
+    [run] = await code_hosts.of().check_runs("o/r", "abc")
+    clock.now += 10 * code_hosts.github.NO_NOTES_SECONDS
+    await code_hosts.of().check_runs("o/r", "abc")
+
+    assert run.ended == FAILED
+    assert host.read == [7] * most, "a read again would read the same pages, so the cut read is kept"
+
+
+async def test_a_job_read_with_no_note_of_githubs_is_read_again_after_a_short_time(github: Start, clock: Clock) -> None:
+    """GitHub wrote its time-limit note after the first read. Within NO_NOTES_SECONDS the read stands, and every
+    reader shares it. Past it the job is read again, under the 30-second pause of the waits for checks, so a wait's
+    next read sees the note. A note once read is kept for good."""
+    host = github([_check(7, "console web app", "cancelled")], {7: []})
+    assert (await code_hosts.of().check_runs("o/r", "abc"))[0].stop == CANCELED
+
+    host.notes[7] = [_note(LIMIT_SAID), _note(CANCELED_SAID)]
+    clock.now += code_hosts.github.NO_NOTES_SECONDS - 1
+    assert (await code_hosts.of().check_runs("o/r", "abc"))[0].stop == CANCELED
+    assert host.read == [7]
+
+    clock.now += 2
+    [run] = await code_hosts.of().check_runs("o/r", "abc")
+    assert (run.ended, run.stop, run.limit_seconds) == (STOPPED, TIME_LIMIT, 600)
+    assert host.read == [7, 7]
+
+    clock.now += 3600
+    await code_hosts.of().check_details("o/r", "abc")
+    assert host.read == [7, 7]
+
+
+def test_a_read_with_no_note_stands_for_less_than_the_pause_of_the_waits_for_checks() -> None:
+    from meta_harness.run_service import activities
+
+    assert 0 < code_hosts.github.NO_NOTES_SECONDS < activities.CHECKS_POLL_SECONDS
+
+
+async def test_a_pull_requests_files_are_read_from_every_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    files = [{"filename": f"src/f{n}.py", "status": "added", "additions": 1} for n in range(250)]
+    asked: list[dict] = []
+
+    async def call(repo: str, permissions: dict[str, str], method: str, path: str, **kwargs: Any) -> Any:
+        assert path == "/repos/o/r/pulls/5/files", path
+        asked.append(kwargs["params"])
+        page, size = kwargs["params"]["page"], kwargs["params"]["per_page"]
+        return files[(page - 1) * size : page * size]
+
+    monkeypatch.setattr(code_hosts.GitHub, "_github", staticmethod(call))
+
+    found = await code_hosts.of().pull_request_files("o/r", 5)
+
+    assert [f["path"] for f in found] == [f["filename"] for f in files]
+    assert [a["page"] for a in asked] == [1, 2, 3]
 
 
 async def test_check_details_carries_how_each_check_ended_beside_githubs_own_word(github: Start) -> None:

@@ -435,7 +435,7 @@ async def test_a_pull_request_the_code_host_would_take_is_merged_once_per_commit
 async def test_a_ready_tasks_check_that_stopped_sends_it_back_to_review_whoever_merges_it(world):
     """A stop is no failure of the change: the review loop's wait starts the check again, and the standing names the
     check and why it stopped."""
-    supervisor, tasks, _, _, host = world
+    supervisor, tasks, events, _, host = world
     url = f"https://github.com/{REPO}/pull"
     auto = tasks.add("ready", pr_url=f"{url}/61", goal_id=_auto_merge_goal())
     mine = tasks.add("ready", pr_url=f"{url}/62", goal_id=_goal("active"))
@@ -443,10 +443,17 @@ async def test_a_ready_tasks_check_that_stopped_sends_it_back_to_review_whoever_
     host.pulls = {61: "open", 62: "open"}
     host.raw = {n: {"mergeable": True, "mergeable_state": "unstable"} for n in (61, 62)}
     host.checks = {n: [CheckRun("ci", "completed", PASSED, ""), stopped] for n in (61, 62)}
+    # The review passed at auto's head, so its send-back keeps it and runs only the checks; mine's was at an older head.
+    for task, head in ((auto, "abc"), (mine, "older")):
+        review = {"round": 1, "verdict": "clean", "head_sha": head}
+        events.stored.append({"task_id": task["id"], "event_type": "pull_request_reviewed", "payload": review})
 
     await supervisor.pass_once()
 
     assert {(t, a) for t, a, _, _ in tasks.driven} == {(auto["id"], "review"), (mine["id"], "review")}
+    said_did = {e[2]["task_id"]: e[1]["did"] for e in events.emitted if e[0] == "remedy_applied"}
+    assert said_did[auto["id"]].startswith("sent it back to run its checks again, keeping the review that passed")
+    assert said_did[mine["id"]] == "sent it back for another review"
     for task in (auto, mine):
         sent = _standing(task["id"])
         assert (sent["owner"], sent["situation"]) == ("supervisor", "merge_check_stopped")
@@ -1005,6 +1012,45 @@ async def test_a_task_started_over_ends_as_merged_once_a_person_merges_its_new_p
     assert (
         found["said"]["text"] == "Pull request #92 merged outside Muxxy. Muxxy stops the task's run and ends the task."
     )
+
+
+async def test_a_running_tasks_pull_request_closed_for_a_restart_of_its_checks_never_stops_its_run(world):
+    """The run's wait for its checks closes and reopens the pull request when the base has a workflow change its branch
+    lacks (run_service/checks_again.py restart). A pass that reads it in that moment leaves the run alone, and so does
+    a pass after pulls.SETTLES that would read the same kept read: the Task Manager reads it again before it acts."""
+    from meta_harness.supervisor import pulls
+
+    supervisor, tasks, _, workflows, host = world
+    now = datetime.now(UTC)
+    task = tasks.add("running", pr_url=f"https://github.com/{REPO}/pull/111", status_changed_at=now.isoformat())
+    workflows.states[task["id"]] = "running"
+    # Read between the close and the reopen.
+    host.pulls[111], host.ended[111] = "closed", now.isoformat()
+
+    await supervisor.pass_once(now + timedelta(seconds=1))
+
+    assert workflows.stopped == [] and _standing(task["id"])["owner"] == "workflow"
+    reads = host.reads
+
+    # Reopened a second later. The read kept from the moment would now be older than SETTLES.
+    host.pulls[111], host.ended[111] = "open", ""
+    result = await supervisor.pass_once(now + pulls.SETTLES + timedelta(seconds=1))
+
+    assert workflows.stopped == [] and task["id"] not in result.driven and task["status"] == "running"
+    assert host.reads == reads + 1, "read again before it acted on an end"
+    assert _standing(task["id"])["owner"] == "workflow"
+
+
+async def test_a_pull_request_closed_outside_muxxy_still_stops_the_run_once_the_close_settles(world):
+    supervisor, tasks, _, workflows, host = world
+    now = datetime.now(UTC)
+    task = tasks.add("running", pr_url=f"https://github.com/{REPO}/pull/112", status_changed_at=now.isoformat())
+    workflows.states[task["id"]] = "running"
+    host.pulls[112], host.ended[112] = "closed", (now + timedelta(seconds=1)).isoformat()
+
+    await supervisor.pass_once(now + timedelta(minutes=6))
+
+    assert workflows.stopped == [(task["id"], "closed", task["pr_url"])]
 
 
 def _reopened(old: str) -> str:

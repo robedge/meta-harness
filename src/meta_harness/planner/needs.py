@@ -98,7 +98,7 @@ def of_goal(goal: dict, tasks: list[dict], most: int = ALL) -> list[dict]:
         plan = plan_review.marked(goal["id"], plan, goal)
     if "budget_state" not in goal:
         goal = budget.view(dict(goal), goal.get("budget_policy") or "block")
-    from meta_harness.planner import base_fix
+    from meta_harness.planner import base_fix, check_limits
 
     found = for_reader(
         goal,
@@ -115,6 +115,7 @@ def of_goal(goal: dict, tasks: list[dict], most: int = ALL) -> list[dict]:
                 missing_scopes(goal),
                 awaited,
                 startable,
+                limits=check_limits.for_goal(goal),
             ),
         ),
     )
@@ -404,13 +405,15 @@ def _unreadable(what: str, err: Exception) -> list[dict]:
 
 
 def key_of(need: dict) -> str:
-    """A need's name for a page to keep its row by: the task, else the issue, else the goal and what is asked. A
-    Board card names the need it offers by it (board.place, `need_key`), so no page matches one by its fields."""
+    """A need's name for a page to keep its row by: the task, else the issue, else the repo it is about, else the goal
+    and what is asked. A Board card names the need it offers by it (board.place, `need_key`), so no page matches one by
+    its fields."""
     if need["action"] == "grant_github":
         return f"grant_github:{need['signature']}"
     about = (
         need.get("task_id")
         or need.get("ref")
+        or need.get("repo")
         or need.get("goal_id")
         or need.get("signature")
         or need.get("title")

@@ -4,9 +4,12 @@ reopened, which is GitHub's way to run every workflow on it again from nothing.
 A re-run needs a run to re-run. When GitHub Actions had an outage as a pull request was opened, its required
 checks have no run at all, and GitHub refuses the merge while it expects them. Nothing in that is a person's
 to give, so the Task Manager restarts them itself, once per head commit (rules._checks_missing). The head is
-kept in the ledger row's finding, which is how the next pass knows it was done at this commit.
+kept in the ledger row's finding, which is how the next pass knows it was done at this commit. A restart the run's
+wait for its checks or a person made at that head counts too: one rule reads them all (checks_again.restarted_at).
 
-Only the control plane writes to the code host: this goes through code_hosts.of().restart_checks.
+Only the control plane writes to the code host: this goes through the code host's restart_checks, the step every
+restart of a pull request's checks takes (run_service/checks_again.py restart). The registry records this one, as it
+records every remedy.
 """
 
 from meta_harness.config.kinds import remedy_tries

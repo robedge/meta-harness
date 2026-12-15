@@ -53,8 +53,10 @@ def pull_request_view(task: dict | None, events: list[dict]) -> dict[str, Any]:
     """A task's pull request URL, its state (open, merged or closed), its newest recorded checks and where
     its description's summary came from.
 
-    checks is the newest head commit's recorded checks, passed or failed with the failed names and the names of
-    those that fail on the base too, or pending while an open pull request has none recorded yet. summary_source is the opening summary's:
+    checks is the newest recorded checks of the pull request: passed, failed, none, stopped or replaced (a newer commit
+    holds them, `head`), with the names of those that failed, of those that fail on the base too and of those that
+    stopped before they finished, or pending while an open pull request has none recorded yet. A record from before
+    stops were told apart (version 1) has no stopped names and no head. summary_source is the opening summary's:
     `run` for the run's own words, `recorded` or `files` for a fallback the meta-harness wrote, null when
     none was recorded (a pull request from before it was). fix_summaries_written counts the fix rounds whose
     summary the meta-harness wrote. events are the task's, in position order.
@@ -71,8 +73,7 @@ def pull_request_view(task: dict | None, events: list[dict]) -> dict[str, Any]:
         kind = event["event_type"]
         if kind == "pull_request_opened":
             state = state or "open"
-        elif kind == "pull_request_checks" and payload.get("state") != "replaced":
-            # A newer commit held the checks of a "replaced" one: the event at that commit says how they ended.
+        elif kind == "pull_request_checks":
             checks = {
                 "head_sha": payload.get("head_sha"),
                 "state": payload.get("state"),
@@ -81,6 +82,8 @@ def pull_request_view(task: dict | None, events: list[dict]) -> dict[str, Any]:
                 "inherited": list(payload.get("inherited") or []),
                 # The checks that stopped where no failure was the change's, which went to their owner (v2's stopped).
                 "stopped": [str(c.get("name") or "") for c in payload.get("stopped") or [] if isinstance(c, dict)],
+                # For "replaced": the newer commit that holds the checks, whose own record comes once they end.
+                "head": payload.get("head") or None,
             }
         elif kind == "pull_request_summary":
             if not payload.get("fix_round"):
@@ -101,6 +104,7 @@ def pull_request_view(task: dict | None, events: list[dict]) -> dict[str, Any]:
             "failed": [],
             "inherited": [],
             "stopped": [],
+            "head": None,
         }
     return {
         "pr_url": pr_url,

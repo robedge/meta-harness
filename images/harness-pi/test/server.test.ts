@@ -667,6 +667,8 @@ test("a planning profile decides on existing issues and summarizes its plan, wit
 				{ gap: "No task covers export.", options: ["Leave it out"] },
 				{ gap: "Not one of the gaps.", options: ["Yes", "No"] },
 			],
+			// Trimmed and deduplicated; a blank and a name that is not owner/name are dropped.
+			needs_repos: ["acme/billing", " acme/billing ", " ", "billing", "acme/billing/api"],
 		}),
 	];
 	const gateway = await startGateway((n) => ({ body: steps[n - 1] ?? DONE_TURN }));
@@ -697,6 +699,7 @@ test("a planning profile decides on existing issues and summarizes its plan, wit
 			summary: "Store first, then the API.",
 			gaps: ["No task covers export.", "Scoring is capped at $1 a day."],
 			choices: [{ gap: "Scoring is capped at $1 a day.", options: ["$1 a day", "$5 a day", "No cap", "$10 a day"] }],
+			needs_repos: ["acme/billing"],
 		},
 	]);
 	assert.deepEqual(readdirSync(server.workspace), []);

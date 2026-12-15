@@ -16,6 +16,22 @@ MINUTE = 60
 def test_a_failed_check_the_base_fails_too_is_the_bases():
     found = of_check(ends.FAILED, on_base=True, rerun_left=True)
     assert found == CheckFailure(failures.BASE, failures.BASE_REPAIR)
+    during = of_check(ends.FAILED, on_base=True, actions_down=True, rerun_left=True, again=True)
+    assert during == found, "during an outage too: the base's repair holds it"
+
+
+def test_a_failed_check_due_to_run_again_waits_for_github_actions_while_it_is_down():
+    """A re-run during an outage starts nothing or fails as the first run did: no fix run is paid for a failure that
+    may be the outage's. Its re-run for the task, or its run once more after a fix that changed nothing, waits."""
+    outage = CheckFailure(failures.OUTSIDE, failures.WAIT_FOR_ACTIONS, failures.CHECKS_STOPPED_OUTSIDE)
+    assert of_check(ends.FAILED, actions_down=True, rerun_left=True) == outage
+    assert of_check(ends.FAILED, actions_down=True, again=True) == outage
+    assert of_check(ends.FAILED, actions_down=True, rerun_left=True, again=True) == outage
+
+
+def test_a_failed_check_whose_re_run_is_used_gets_a_fix_run_during_an_outage_too():
+    """It failed for a reason on its re-run, before the outage."""
+    assert of_check(ends.FAILED, actions_down=True) == CheckFailure(failures.WORK, failures.FIX_RUN)
 
 
 def test_a_failed_check_with_its_re_run_left_is_re_run_once():
@@ -70,7 +86,7 @@ def test_a_check_stopped_again_at_its_limit_with_no_usual_time_asks_a_person_and
 
 
 def test_a_check_stopped_again_for_another_reason_asks_a_person():
-    stops = (ends.CANCELED, ends.LOST_RUNNER, ends.STALE, ends.NOT_STARTED, ends.NEEDS_ACTION, "")
+    stops = (ends.CANCELED, ends.LOST_RUNNER, ends.STALE, ends.NOT_STARTED, ends.NEEDS_ACTION, ends.ERRORED, "")
     for stop in stops:
         found = of_check(ends.STOPPED, stop, starts=1)
         assert found == CheckFailure(failures.OUTSIDE, failures.ASK_PERSON, failures.CHECK_STOPPED), stop
@@ -80,13 +96,18 @@ def test_a_check_that_cannot_be_started_goes_to_its_stopped_again_row():
     found = of_check(ends.STOPPED, ends.TIME_LIMIT, startable=False, limit_seconds=600, usual_seconds=480)
     assert found.cause == failures.CHECK_LIMIT_LOW
     assert of_check(ends.STOPPED, ends.CANCELED, startable=False).cause == failures.CHECK_STOPPED
+    # A commit status that errored: no GitHub Actions run stands behind it, so a person is asked at once.
+    errored = of_check(ends.STOPPED, ends.ERRORED, startable=False)
+    assert errored == CheckFailure(failures.OUTSIDE, failures.ASK_PERSON, failures.CHECK_STOPPED)
 
 
 def test_every_cause_it_records_is_one_the_task_manager_knows():
     for cause in failures.CHECK_CAUSES:
         assert cause in failures.CAUSES, cause
     assert failures.CAUSES[failures.CHECKS_STOPPED_OUTSIDE].system == "github_actions"
-    assert set(failures.CHECK_ASKS) == set(failures.CHECK_CAUSES) - {failures.CHECKS_STOPPED_OUTSIDE}
+    # A stop during an outage waits for GitHub Actions, and a limit that is too low waits for the repo's limit.
+    waited = {failures.CHECKS_STOPPED_OUTSIDE, failures.CHECK_LIMIT_LOW}
+    assert set(failures.CHECK_ASKS) == set(failures.CHECK_CAUSES) - waited
 
 
 def test_a_limit_and_a_usual_time_are_said_in_minutes():
@@ -100,6 +121,7 @@ def test_why_a_check_stopped_reads_inside_a_sentence():
     assert said.stop_said(ends.CANCELED, "The operation was canceled.") == "the operation was canceled"
     assert said.stop_said(ends.LOST_RUNNER, "GitHub lost the runner.") == "GitHub lost the runner"
     assert said.stop_said(ends.NOT_STARTED) == "it never started"
+    assert said.stop_said(ends.ERRORED) == "the system running it reported an error"
     assert said.stop_said("") == ""
 
 
@@ -170,8 +192,8 @@ def _parked(cause: str, **more) -> Facts:
         clean_review=True,
         mergeable="conflict",
         number=1680,
-        check_cause=cause,
-        check_facts=NAMED,
+        cause=cause,
+        cause_facts=NAMED,
     )
     return dataclasses.replace(facts, **more)
 
@@ -196,23 +218,22 @@ def test_each_cause_says_what_stopped_and_the_step_that_lets_it_go_on():
         decision = decide(facts)
         return said.happened(decision.kind, decision.facts)
 
-    low = dataclasses.replace(_parked(failures.CHECK_LIMIT_LOW), check_facts=LOW_NAMED)
+    low = dataclasses.replace(_parked(failures.CHECK_LIMIT_LOW), cause_facts=LOW_NAMED)
     assert words(low) == (
-        "Console web app stopped twice at its 10-minute time limit, and it usually takes 8 minutes, so the limit is too "
-        "low."
+        "Console web app stopped at its 10-minute time limit, and it usually takes 8 minutes, so the limit is too low."
     )
-    assert decide(low).ask == "Raise the check's time limit in the repo's workflow file, then retry the task."
-    unknown = dataclasses.replace(_parked(failures.CHECK_LIMIT_UNKNOWN), check_facts=(*NAMED, ("step", "Run tests")))
+    assert (decide(low).owner, decide(low).ask) == ("planner", ""), "the repo's limit is asked about once, for the repo"
+    unknown = dataclasses.replace(_parked(failures.CHECK_LIMIT_UNKNOWN), cause_facts=(*NAMED, ("step", "Run tests")))
     assert words(unknown) == (
         'Console web app stopped twice at its 10-minute time limit, in the step "Run tests", and Muxxy has no usual '
         "time to judge the limit by."
     )
     canceled = (("check", ("console web app",)), ("check_stop", "canceled"), ("started", True))
-    assert words(dataclasses.replace(_parked(failures.CHECK_STOPPED), check_facts=canceled)) == (
+    assert words(dataclasses.replace(_parked(failures.CHECK_STOPPED), cause_facts=canceled)) == (
         "Console web app stopped twice before it finished: it was canceled."
     )
     host = (*canceled, ("reason", "The operation was canceled."))
-    assert words(dataclasses.replace(_parked(failures.CHECK_STOPPED), check_facts=host)) == (
+    assert words(dataclasses.replace(_parked(failures.CHECK_STOPPED), cause_facts=host)) == (
         "Console web app stopped twice before it finished: the operation was canceled."
     )
 

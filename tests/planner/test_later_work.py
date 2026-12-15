@@ -131,7 +131,9 @@ def test_the_planning_run_is_told_the_limit_and_how_to_name_the_rest(untracked):
     assert "The plan so far leaves this work for later" not in first["description"]
     whole = _feature(client, tracker="mh", plan_only=True)
     only = next(t for t in tasks.tasks.values() if t.get("goal_id") == whole["id"])
-    assert "new tasks" not in only["description"], "a goal that only plans is asked for every task"
+    # The limit's own sentence, not any "new tasks": another block of the prompt may say those words, such as the one
+    # that lists the repo's stuck tasks, which reads what an earlier test in this database left held.
+    assert "The plan holds at most" not in only["description"], "a goal that only plans is asked for every task"
 
 
 def test_a_plans_later_work_is_kept_apart_from_its_gaps_and_a_revision_that_says_nothing_keeps_it(

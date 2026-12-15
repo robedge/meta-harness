@@ -610,36 +610,6 @@ def test_a_goal_starts_in_one_repo_and_gains_the_repo_an_issue_needs(world, monk
     assert (card["repo"], card["held_reason"]) == (other, None)
 
 
-def _plan_names(client, goal_id: str, events, tasks, needs: list[str]) -> None:
-    """The goal's planning task ends, its summary naming these repos as holding part of the work."""
-    task = next(t for t in tasks.tasks.values() if t.get("goal_id") == goal_id and t["status"] == "queued")
-    events.emit(
-        "plan_summarized", {"summary": "Half is elsewhere.", "gaps": [], "needs_repos": needs}, task_id=task["id"]
-    )
-    task["status"] = "closed"
-    client.portal.call(client.app.state.plans_turn)
-
-
-def test_a_plan_that_finds_work_in_another_repo_gains_it_and_plans_again_only_with_the_setting_on(world, monkeypatch):
-    from meta_harness.planner import repos as repo_registry
-
-    monkeypatch.setenv("MH_LOCAL_TOOLS", "on")
-    client, _, _, tasks, _ = world
-    events = client.app.state.test_events
-    other = next(name for name in repo_registry.registry() if name != REPO)
-    on = _goal(client, start=True, modality="feature", tracker_settings={"project": "VL", "find_repo": "yes"})
-    off = _goal(client, start=True, modality="feature")
-
-    _plan_names(client, on["id"], events, tasks, [other, "made/up"])
-    _plan_names(client, off["id"], events, tasks, [other])
-
-    assert client.get(f"/v1/goals/{on['id']}", headers=OPERATOR).json()["repos"] == [REPO, other]
-    again = [t for t in tasks.tasks.values() if t.get("goal_id") == on["id"] and t["status"] == "queued"]
-    assert len(again) == 1 and other in [again[0]["repo"], *again[0]["reads"]], "it is planned again, reading the repo"
-    assert client.get(f"/v1/goals/{off['id']}", headers=OPERATOR).json()["repos"] == [REPO]
-    assert not [t for t in tasks.tasks.values() if t.get("goal_id") == off["id"] and t["status"] == "queued"]
-
-
 def test_a_goal_without_the_setting_never_asks_a_model_for_an_issues_repo(world, monkeypatch):
     from meta_harness.planner import repo_pick
 

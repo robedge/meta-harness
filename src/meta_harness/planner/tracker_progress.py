@@ -117,11 +117,18 @@ def told_for(task: dict, before: str | None = None) -> Told | None:
         if pr_url and pr_url not in before:
             return Told(f"pr_open:{pr_url}", None, f"A pull request is open: {pr_url}. Muxxy is reviewing it.")
         return None
-    if pr_url and (stopped := failures.check_stop(task)):
-        # A check of its pull request stopped, and no review has findings: the issue is told what stopped it.
+    if pr_url and failures.review_passed(task):
+        # Its review passed at its pull request's current commit, whatever its loop stopped on after: the issue is
+        # told that, and that the pull request waits for its merge, as the task's card says.
         cause, step = plain_words.failure(task)
         told = f"A pull request is open. {cause} {step}{_where(task)}"
-        return Told(f"in_review:{stopped}:{pr_url}", IN_REVIEW, told)
+        return Told(f"in_review:review_passed:{pr_url}", IN_REVIEW, told)
+    if pr_url and status == "review_unresolved" and not failures.left_findings(task):
+        # Its review loop stopped on a cause that left no review's findings, such as a check that stopped or a review
+        # that gave no verdict: the issue is told what stopped it and the step that lets it go on, as its card says.
+        cause, step = plain_words.failure(task)
+        told = f"A pull request is open. {cause} {step}{_where(task)}"
+        return Told(f"in_review:{failures.review_stop(task)}:{pr_url}", IN_REVIEW, told)
     if status in ("ready", "review_unresolved") and pr_url:
         waits = "it is ready to merge" if status == "ready" else "its review left findings for a person to settle"
         return Told(f"in_review:{status}:{pr_url}", IN_REVIEW, f"A pull request is open, and {waits}.{_where(task)}")

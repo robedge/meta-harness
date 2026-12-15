@@ -110,8 +110,12 @@ def test_a_run_whose_cleanup_failed_is_a_persons_to_retry(monkeypatch: pytest.Mo
 
 def test_another_stop_of_the_tasks_own_still_gets_a_stronger_model(monkeypatch: pytest.MonkeyPatch) -> None:
     changed_nothing = {**CLEANUP_FAILED, "status_reason": "pi changed nothing", "reason_kind": "nothing_changed"}
-    assert not failures.of(changed_nothing).guessed
-    assert _remedies_left(changed_nothing, monkeypatch)["stronger_left"]
+    found = failures.of(changed_nothing)
+    assert not found.guessed
+    left = _remedies_left(changed_nothing, monkeypatch)
+    assert left["stronger_left"]
+    facts = rules.Facts(status="failed", goal="active", failure=found.kind, lift=found.lift, cause=found.cause)
+    assert rules.decide(replace(facts, **left)).action == "retry_stronger"
 
 
 def _imported(path: str) -> set[str]:

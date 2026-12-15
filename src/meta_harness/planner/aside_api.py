@@ -19,6 +19,7 @@ from pydantic import BaseModel
 from meta_harness import passes
 from meta_harness import db
 from meta_harness.planner import store
+from meta_harness.supervisor import failures, rules
 from meta_harness.tasks.client import TaskApiError
 
 
@@ -35,16 +36,20 @@ def _set(ref: str, goal_id: str, reason: str | None) -> None:
 
 def restart(tasks: Any, task: dict[str, Any], who: str) -> str:
     """Start the stopped task's work again through the Task API, as a person pressing its button would.
-    Returns what was done.
+    Returns what was done. A failed task runs on a stronger model only when its failure is the work's, by the rule the
+    Task Manager decides with (rules.stronger_for). A task stopped on a spend limit or another cause only a person
+    lifts would stop a stronger model the same way, so it runs again at its own tier, as a person's Retry does.
 
     Raises:
         errors.NotNow: For a task with nothing of its own to try.
     """
     status = task["status"]
     if status == "failed":
-        tasks.retry(task["id"], actor=who, complexity="high")
-        return "retried it with a stronger model"
-    if status in ("review_unresolved", "canceled"):
+        found = failures.of(task)
+        if rules.stronger_for(found.kind, found.cause):
+            tasks.retry(task["id"], actor=who, complexity="high")
+            return "retried it with a stronger model"
+    if status in ("failed", "review_unresolved", "canceled"):
         tasks.retry(task["id"], actor=who)
         return "sent it back through its review" if status == "review_unresolved" else "retried it"
     if status == "ready":

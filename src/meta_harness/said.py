@@ -16,7 +16,7 @@ principles.
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -29,6 +29,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meta_harness import check_endings, outside
 from meta_harness.planner import voice as voice_settings
+from meta_harness.supervisor import failures
 
 # How many words a reason may run to at each level of detail. High keeps every clause, cleaned.
 WORDS = {"low": 30, "medium": 50, "high": 120}
@@ -187,6 +188,13 @@ class Kind:
     next: str
     more: str = ""
 
+
+# What a person does about a pull request whose fix rounds did not get it to pass: a review that left findings
+# (review_unresolved), and checks that still fail after a fix round that changed nothing (CAUSES, and its card in
+# supervisor/explain.py).
+RETRY_OR_MERGE = "Retry it, with a stronger model if one has not tried, or merge it as it is."
+# What the Task Manager does next for such a pull request while a stronger model has not tried it (fix_again).
+STRONGER_ROUNDS = "Muxxy gives it one more set of fix rounds on a stronger model."
 
 # Every kind a workflow or the Task Manager records, with its sentences. Written in full words: a casual voice
 # gets contractions, a formal one keeps them out. tests/test_principles.py fails a kind recorded anywhere that is
@@ -371,6 +379,13 @@ KINDS: dict[str, Kind] = {
         "The review of {pr} stopped on a problem outside the task, not on its findings.",
         "Muxxy sends it back to review now.",
     ),
+    # A review run that gave no verdict for a reason of its own run (supervisor/failures.py REVIEWER_STOPS).
+    "review_no_verdict_again": Kind(
+        "A review run of {pr} ended without a verdict.", "Muxxy sends it back to review now."
+    ),
+    "review_no_verdict_waiting": Kind(
+        "A review run of {pr} ended without a verdict.", "Muxxy sends it back to review at {at}."
+    ),
     "retry_waiting_review": Kind(
         "The review of {pr} stopped on a problem outside the task.", "Muxxy sends it back to review at {at}."
     ),
@@ -386,9 +401,18 @@ KINDS: dict[str, Kind] = {
         "Resolve the conflict and merge: a fix run resolves it, and it merges once a review passes.",
     ),
     "review_clean_unmerged": Kind("The last review of {pr} passed, and it has not merged.", "Merge it."),
-    "review_unresolved_fix_again": Kind(
-        "The review of {pr} still has findings after its fixes.",
-        "Muxxy gives it one more set of fix rounds on a stronger model.",
+    # A review that passed, whose loop then stopped on a cause of its own, such as a spend limit or an outage: the ask
+    # for its merge says that cause too (`why_stopped`, supervisor/rules.py _why_stopped).
+    "review_clean_conflict_stopped": Kind(
+        "The review of {pr} passed, but it conflicts with the default branch, and {why_stopped}.",
+        "Resolve the conflict and merge: a fix run resolves it, and it merges once a review passes.",
+    ),
+    "review_clean_unmerged_stopped": Kind("The last review of {pr} passed, but {why_stopped}.", "Merge it."),
+    "review_unresolved_fix_again": Kind("The review of {pr} still has findings after its fixes.", STRONGER_ROUNDS),
+    # A fix round asked only for failed checks changed nothing, and they failed the same way when run once more
+    # (supervisor/failures.py CHECKS_STILL_FAIL): no review found anything.
+    "checks_still_fail_fix_again": Kind(
+        "The checks of {pr} still fail after a fix round that changed nothing.", STRONGER_ROUNDS
     ),
     "review_unresolved_conflict_fix": Kind(
         "The review of {pr} did not pass, and it conflicts with the default branch.",
@@ -406,9 +430,15 @@ KINDS: dict[str, Kind] = {
         "The review of {pr} did not pass, and its fix rounds are used up.",
         "Muxxy closes it and starts the task over from the current default branch.",
     ),
-    "review_unresolved": Kind(
-        "The review of {pr} did not pass, and its fix rounds are used up.",
-        "Retry it, with a stronger model if one has not tried, or merge it as it is.",
+    "review_unresolved": Kind("The review of {pr} did not pass, and its fix rounds are used up.", RETRY_OR_MERGE),
+    # A review loop that stopped on a cause that is not a review's findings (supervisor/failures.py FINDINGS): what
+    # stopped it and what lets it go on, as its card says them (`stop`).
+    "review_ended_by_cause": Kind("{stopped}", "{goes_on}"),
+    # Checks that still fail after a fix round that changed nothing, once a stronger model has tried or may not
+    # (supervisor/rules.py _still_fail): the cause and the steps as its card says them, and where the fix run's answer
+    # is, which usually says why the check fails.
+    "checks_still_fail_ask": Kind(
+        "{stopped}", "{goes_on}", "The fix run's answer is in the pull request's description."
     ),
     "merge_held": Kind(
         "The review of {pr} passed, and it changes files that run with Muxxy's own access once merged.",
@@ -495,9 +525,21 @@ KINDS: dict[str, Kind] = {
         "{check} stopped {times} at its {limit} time limit{in_step}, and Muxxy has no usual time to judge the limit by.",
         "Retry the task to start the check again and go on to its review, or cancel it.",
     ),
+    # A time limit that is too low is the repo's: the task waits for it, and nobody is asked about the task
+    # (supervisor/rules.py _limit_low). What needs the operator lists the repo's limit once (planner/check_limits.py).
+    # {limit_low} is the one wording of a limit that is too low (limit_too_low).
     "check_limit_low": Kind(
-        "{check} stopped {times} at its {limit} time limit, and it usually takes {usual}, so the limit is too low.",
-        "Raise the check's time limit in the repo's workflow file, then retry the task.",
+        "{limit_low}.", "Muxxy waits for the repo's time limit to be raised, then runs the check again."
+    ),
+    # The same, while the issue that raises the limit is open: {key} names it.
+    "check_limit_raising": Kind(
+        "{limit_low}.", "Muxxy waits for {key}, which raises the limit, then runs the check again."
+    ),
+    # The default branch changed a workflow file the task's branch does not have: the Task Manager sends the task back
+    # through its review loop, whose wait runs the check again on the new files.
+    "check_limit_raised": Kind(
+        "The default branch changed a workflow file since {check} stopped at its time limit.",
+        "Muxxy sends {pr} back through its checks, so {check} runs again with the new file.",
     ),
     # --- What a task's run says as it moves (run_service/workflows.py) ---
     "run_started": Kind("The task's run started.", "Muxxy says when it needs anything.", "This is try {retries}."),
@@ -510,7 +552,14 @@ KINDS: dict[str, Kind] = {
     "security_fixing": Kind(
         "A security review did not pass the change to {files}.", "A fix run is working on what it found."
     ),
-    "back_to_review": Kind("{Pr} is open again.", "Its checks and a review come next."),
+    # {fixes_by}: who makes its fixes, when its floor rose above the tier its work was written at (FIXES_BY). A task sent
+    # back whose last review passed at its pull request's head keeps that verdict, and only its checks run again
+    # (run_service/workflows.py _resume): back_to_checks. back_to_review is for one that will be reviewed.
+    "back_to_review": Kind("{Pr} is open again{fixes_by}.", "Its checks and a review come next."),
+    "back_to_checks": Kind(
+        "{Pr} is open again{fixes_by}.",
+        "Its last review passed, and it has not changed since, so only its checks run again.",
+    ),
     "waiting_for_checks": Kind("{Pr} is open.", "Muxxy waits for its checks."),
     "reviewing": Kind("The checks of {pr} {checks_found}.", "Review {round} is running."),
     "base_in_review_stands": Kind(
@@ -524,6 +573,43 @@ KINDS: dict[str, Kind] = {
         "Its checks and a new review run.",
     ),
     "fixing_checks": Kind("Checks failed on {pr}: {checks}.", "A fix run is working on them."),
+    # What the wait for a pull request's checks, and the default branch's repair for a task, says when it runs checks
+    # again (run_service/activities.py), on the task's path as a remedy_applied event: `what` is its because, `next`
+    # its did and `more` its next (remedy_words). The facts are the checks' data (named, started_facts), worded by
+    # CHECK_WORDS. The commit stays in the ledger's finding and out of the words.
+    "checks_started": Kind(
+        "{check} stopped {stopped_how}.",
+        "Muxxy started {it} again.",
+        "If a check stops again, Muxxy tells you, or sends a fix run when the change makes it run too long.",
+    ),
+    "checks_rerun": Kind(
+        "{check} failed.",
+        "Muxxy ran {it} again, since a check can fail by chance.",
+        "A check that fails again goes to a fix run.",
+    ),
+    # Run once more because the fix round asked only for the failed checks changed nothing (checks_again.UNCHANGED).
+    "checks_once_more": Kind(
+        "{check} failed, and the fix run asked to fix {it} changed nothing.",
+        "Muxxy ran {it} once more, to see whether the failure repeats.",
+        "If it does, the Task Manager takes the next step.",
+    ),
+    # Started again by closing and reopening the pull request, since the base has workflow files the branch lacks
+    # (checks_again.restart).
+    "checks_restarted": Kind(
+        "{ended}, and {base} has workflow changes this branch lacks.",
+        "Muxxy closed and reopened {pr}, so its checks start from the new workflow files.",
+        "A check that fails again goes to a fix run, and one that stops again goes to you.",
+    ),
+    "base_checks_rerun": Kind(
+        "{check} failed on the default branch.",
+        "Muxxy ran {it} again, since a check can fail by chance.",
+        "If a check fails again, Muxxy starts one task to fix the default branch.",
+    ),
+    "base_checks_started": Kind(
+        "{check} stopped on the default branch {stopped_how}.",
+        "Muxxy started {it} again.",
+        "If a check stops again, Muxxy tells you, or starts a fix task when the branch's code makes it run too long.",
+    ),
     "fixing_findings": Kind("Review {round} of {pr} asked for changes.", "A fix run is making them."),
     "fixing_security": Kind("A security review asked for changes to {pr}.", "A fix run is making them."),
     "merge_checks_waiting": Kind("{Pr} merged.", "Muxxy waits for the checks on the default branch."),
@@ -599,7 +685,7 @@ KINDS: dict[str, Kind] = {
         "The Task Manager takes the next step.",
     ),
     "workflow_change_no_verdict": Kind(
-        "The security review of the change to {files} gave no verdict, so nothing was pushed.",
+        "The security review of the change to {files} {gave_no_verdict}, so nothing was pushed.",
         "The Task Manager takes the next step.",
     ),
     "workflow_change_not_approved": Kind(
@@ -610,16 +696,25 @@ KINDS: dict[str, Kind] = {
         "The task used up its spend limit before fix round {round} of {pr}.", "The Task Manager takes the next step."
     ),
     "fix_unfinished": Kind("Fix round {round} of {pr} did not finish.", "The Task Manager takes the next step."),
-    "fix_changed_nothing": Kind("Fix round {round} of {pr} changed nothing.", "The Task Manager takes the next step."),
+    # {asked_for}: what the round was asked to fix (ASKED_FOR); a record from before it was kept says nothing of it.
+    "fix_changed_nothing": Kind(
+        "Fix round {round} of {pr}{asked_for} changed nothing.", "The Task Manager takes the next step."
+    ),
+    # A fix round asked only for failed checks changed nothing, and they failed the same way when run once more.
+    "checks_still_fail": Kind(
+        "Fix round {round} of {pr} changed nothing, and the checks it was asked to fix still fail: {checks}.",
+        "The Task Manager takes the next step.",
+        "The fix run's answer is in the pull request's description.",
+    ),
     "conflict_unresolved": Kind(
         "{Pr} conflicts with the default branch, and {rounds} fix runs did not resolve it.",
         "The Task Manager starts it over or asks you.",
     ),
     "security_no_verdict": Kind(
-        "The security review of {pr} gave no verdict, so it did not merge.",
+        "The security review of {pr} {gave_no_verdict}, so it did not merge.",
         "The Task Manager takes the next step.",
     ),
-    "review_no_verdict": Kind("Review {round} of {pr} gave no verdict.", "The Task Manager takes the next step."),
+    "review_no_verdict": Kind("Review {round} of {pr} {gave_no_verdict}.", "The Task Manager takes the next step."),
     "insecure_no_round": Kind(
         "A security review did not pass {pr}, and no fix round was left.", "The Task Manager takes the next step."
     ),
@@ -634,8 +729,8 @@ KINDS: dict[str, Kind] = {
         "The review of {pr} stopped on an error.",
         "The Task Manager sends it back to review if the cause was outside the task.",
     ),
-    # The review loop ended on a pull request's check that stopped while GitHub Actions was down (supervisor/
-    # failures.py of_check): no review ran, and no fix run started.
+    # The review loop ended on a pull request's check that stopped while GitHub Actions was down, or failed then with
+    # its run again still due (supervisor/failures.py of_check): no review ran, and no fix run started.
     "checks_stopped_outside": Kind(
         "{check} stopped while GitHub Actions was down.",
         "The Task Manager sends it back to review once Actions is back.",
@@ -943,9 +1038,14 @@ CAUSES: dict[str, tuple[str, str]] = {
         "Retry it, or cancel it.",
     ),
     "review_clean_conflict": (
-        "The review found nothing to fix, but the pull request conflicts with the default branch.",
-        "Retry it to clear the conflict, or merge it by hand.",
+        # Its review passed at its pull request's current commit, with or without a conflict, and what stopped its loop
+        # after, when it was a cause of its own (`passed_but`): a Merge resolves any conflict first.
+        "{passed_but}",
+        "Merge it: Muxxy resolves any conflict first.",
     ),
+    # Its record names what stopped it (`stop`), which says it in place of this.
+    "review_ended_by_cause": ("The task's review stopped before a review passed.", "Retry it, or cancel it."),
+    "checks_still_fail": ("The task's checks still fail after a fix round that changed nothing.", RETRY_OR_MERGE),
     "merge_held": ("GitHub holds the pull request back from merging.", "Clear what holds it, then retry the task."),
     "merge_refused": ("GitHub refused to merge the pull request.", "Fix what it refused on, then retry the task."),
     "merge_wait_stale": (
@@ -973,7 +1073,16 @@ CAUSES: dict[str, tuple[str, str]] = {
 
 
 def _open_findings(cause: str, count: str) -> tuple[str, str]:
-    """The sentence for a review that left findings open, with their count when the record has one."""
+    """The sentence for a review that left findings open, with their count when the record has one. A review loop
+    that stopped on a cause that left no findings records none open ("0", supervisor/rules.py _stopped): its conflict
+    is said alone."""
+    if count == "0":
+        if cause == "review_unresolved_conflict":
+            return (
+                "The pull request conflicts with the default branch.",
+                "Resolve the conflict and merge, or start the task over.",
+            )
+        return CAUSES["review_ended_by_cause"]
     if count.isdigit() and int(count) > 0:
         number = int(count)
         found = "one finding" if number == 1 else f"{number} findings"
@@ -983,6 +1092,35 @@ def _open_findings(cause: str, count: str) -> tuple[str, str]:
     if cause == "review_unresolved_conflict":
         text = text[:-1] + ", and the pull request conflicts with the default branch."
     return text, "Retry it first, or merge it as it is, or fix the findings on its branch."
+
+
+# What a fix round that changed nothing was asked to fix, by the `asked` fact its record keeps (run_service/workflows.py
+# _fix), as a clause after the pull request it names. A record from before the fact was kept says nothing of it.
+ASKED_FOR = {
+    "checks": ", asked to fix its failed checks,",
+    "findings": ", asked to fix the review's findings,",
+    "security": ", asked to fix the security review's findings,",
+    "conflict": ", asked to resolve its conflict with the default branch,",
+}
+
+
+# Who makes a sent-back task's fixes, by the `fixes` fact its record keeps (run_service/workflows.py _fix_author), as a
+# clause after the pull request it names: a stronger model routed at the task's floor, or the model that wrote it when
+# routing gave none stronger. A task sent back with its floor where it was, and a record from before the fact, say
+# nothing of it.
+FIXES_BY = {
+    "stronger": ", and a stronger model makes its fixes",
+    "same": ", and the model that wrote it keeps making its fixes, since no stronger model could take them",
+}
+
+
+# Why a review or security review gave no verdict, by the cause its record names: one that never ran, since the task's
+# spend limit or its goal's budget was used before it, says so. Any other cause, and a record from before causes were
+# recorded, reads as one that gave none.
+_NO_VERDICT = {
+    failures.NO_GRANT: "did not run because the task had used up its spend limit",
+    failures.GOAL_BUDGET_ENDED: "did not run because the goal had no budget left for it",
+}
 
 
 def stop(diagnosis: dict[str, Any] | None) -> tuple[str, str]:
@@ -999,10 +1137,13 @@ def stop(diagnosis: dict[str, Any] | None) -> tuple[str, str]:
 
 
 def failure(task: dict) -> tuple[str, str]:
-    """A failed task's cause and next step, from its diagnosis (`stop`): the same words its card shows."""
-    from meta_harness.supervisor import explain
+    """A failed task's cause and next step, from its diagnosis (`stop`): the same words its card shows. A task whose
+    review passed at its pull request's current commit (failures.review_passed) has the card that asks for the
+    merge."""
+    from meta_harness.supervisor import explain, failures
 
-    return stop(explain.diagnose(task))
+    passed = failures.review_passed(task)
+    return stop(explain.diagnose(task, "review_clean_conflict" if passed else "", failures.review_conflicts(task)))
 
 
 _ON = {
@@ -1030,6 +1171,7 @@ STOP_WORDS = {
     check_endings.STALE: "GitHub gave up on it",
     check_endings.NOT_STARTED: "it never started",
     check_endings.NEEDS_ACTION: "it waits for a person to act on GitHub",
+    check_endings.ERRORED: "the system running it reported an error",
 }
 
 
@@ -1087,7 +1229,80 @@ CHECK_WORDS: dict[str, Callable[[dict[str, Any]], str]] = {
     ),
     "times": lambda f: times(str(f.get("started") or "")),
     "in_step": lambda f: f', in the step "{f["step"]}"' if f.get("step") else "",
+    "limit_low": lambda f: _filled(_LIMIT_LOW, f),
+    # The checks a sentence names, as one word: "them" for several (`named`).
+    "it": lambda f: "them" if f.get("many") else "it",
+    "stopped_how": lambda f: _stopped_how(f),
+    "ended": lambda f: _ended(f),
 }
+# The one wording of a check whose time limit is too low (supervisor/failures.py of_check, CHECK_LIMIT_LOW): the
+# task's record and the Task Manager's wait ({limit_low}), the repo's need, and the issue that raises the limit all
+# say it through limit_too_low, so each says the same thing.
+_LIMIT_LOW = "{check} stopped at its {limit} time limit, and it usually takes {usual}, so the limit is too low"
+
+
+def _stopped_how(facts: dict[str, Any]) -> str:
+    """How checks stopped, after the word "stopped": at their time limit, with the limit, when one limit stopped them
+    all (started_facts), else before finishing, with why."""
+    limit = CHECK_WORDS["limit"](facts)
+    if facts.get("check_stop") == check_endings.TIME_LIMIT and limit:
+        return f"at {'their' if facts.get('many') else 'its'} {limit} time limit"
+    return f"before finishing: {CHECK_WORDS['why'](facts)}"
+
+
+def _ended(facts: dict[str, Any]) -> str:
+    """How a commit's checks ended, when some failed and some stopped (checks_restarted): the failed ones' names
+    (`failed`), then the stopped ones' and how they stopped."""
+    failed, stopped = facts.get("failed"), facts.get("check")
+    parts = [f"{failed} failed" if failed else "", f"{stopped} stopped {_stopped_how(facts)}" if stopped else ""]
+    return " and ".join(part for part in parts if part) or "Its checks ended"
+
+
+def stopped_line(stop: str, reason: str = "", limit_seconds: int | None = None) -> str:
+    """How one check stopped, as a sentence beside its name: "Stopped at its 10-minute time limit." when the code host
+    named the limit, else "Stopped before finishing:" with why, in the host's words when it gave some. The planner
+    serves it on each stopped check of a pull request's or a merge commit's checks (GET /v1/pulls/{task_id}/checks),
+    so the console keeps no words for a stop. The same words as every sentence about stopped checks (_stopped_how)."""
+    return _sentence(f"Stopped {_stopped_how({'check_stop': stop, 'reason': reason, 'limit_seconds': limit_seconds})}")
+
+
+def stopped_line_of(check: dict[str, Any]) -> str:
+    """stopped_line from what a record keeps of one stopped check: its stop, the host's reason and its time limit. A
+    pull request's check as check_details gives it (GET /v1/pulls/{task_id}/checks) and a check the default branch's
+    repair row keeps (run_service/base_repair.py _evidence, read by planner/repo_health.py) keep them alike."""
+    return stopped_line(str(check.get("stop") or ""), str(check.get("reason") or ""), check.get("limit_seconds"))
+
+
+def named(names: Sequence[str]) -> dict[str, Any]:
+    """The data a sentence about checks Muxxy ran again names (CHECK_WORDS): their names, and whether there are
+    several, so the sentence says "them"."""
+    return {"check": list(names), **({"many": True} if len(names) > 1 else {})}
+
+
+def started_facts(stopped: Sequence[Any]) -> dict[str, Any]:
+    """The data a sentence about stopped checks Muxxy started again names: stopped_facts, with the time limit when one
+    limit stopped them all, and whether there are several (`named`). Each item has a name, a stop, a reason and a
+    limit_seconds, as a code host's CheckRun does."""
+    facts = {**stopped_facts(list(stopped)), **named([check.name for check in stopped])}
+    limits = {check.limit_seconds for check in stopped}
+    if len(limits) == 1 and all(check.stop == check_endings.TIME_LIMIT for check in stopped):
+        facts["check_stop"], facts["limit_seconds"] = check_endings.TIME_LIMIT, next(iter(limits))
+    return facts
+
+
+def remedy_words(kind: str, facts: dict[str, Any]) -> tuple[str, str, str]:
+    """What a run of checks again says in the ledger and on the task's path (remedy_applied): why, what Muxxy did and
+    what comes next. They are the kind's what, next and more, with its facts named, each a clause without its stop, as
+    every remedy's words are. One kind writes all three, so they cannot disagree."""
+    known = KINDS[kind]
+    because, did, after = (_filled(part, facts).rstrip(".") for part in (known.what, known.next, known.more))
+    return because, did, after
+
+
+def limit_too_low(check: str, limit_seconds: int, usual_seconds: int) -> str:
+    """A check whose time limit is too low, in one clause with no full stop: which check, its limit and its usual
+    time."""
+    return _filled(_LIMIT_LOW, {"check": check, "limit_seconds": limit_seconds, "usual_seconds": usual_seconds})
 
 
 def stopped_facts(stopped: list[Any]) -> dict[str, Any]:
@@ -1123,6 +1338,26 @@ class _Facts(dict):
             return _ON.get(str(self.get("on") or ""), "its checks")
         if key in CHECK_WORDS:
             return CHECK_WORDS[key](self)
+        if key == "gave_no_verdict":
+            return _NO_VERDICT.get(str(self.get("cause") or ""), "gave no verdict")
+        if key == "asked_for":
+            return ASKED_FOR.get(str(self.get("asked") or ""), "")
+        if key == "fixes_by":
+            return FIXES_BY.get(str(self.get("fixes") or ""), "")
+        if key == "why_stopped":
+            # What stopped a review loop after its review passed, as its card says it, without the card's step: a
+            # clause, to follow "but".
+            why = {
+                "kind": self.get("why_stop") or "",
+                "cause": self.get("why_stop_cause"),
+                "fix": self.get("why_stop_fix"),
+            }
+            return _as_clause(stop(why)[0]) if why["kind"] else ""
+        if key == "passed_but":
+            why = self["why_stopped"]
+            return (
+                f"The review passed, but {why}." if why else "The review passed, and the pull request has not merged."
+            )
         defaults = {
             "checks": "its checks",
             "files": "a workflow file",
@@ -1148,6 +1383,7 @@ class _Facts(dict):
             "at": "the end of its wait",
             "sweep": "its next check for new issues",
             "check": "a check",
+            "base": "the default branch",
         }
         return defaults.get(key, "")
 
@@ -1163,7 +1399,7 @@ class _Facts(dict):
             return _open_findings(cause, str(self.get("findings_open") or ""))
         found = CAUSES.get(cause)
         # A stop's own facts, such as the change a wait was for, fill its sentence.
-        return (found[0].format_map(self), found[1].format_map(self)) if found else stop(None)
+        return (found[0].format_map(self).strip(), found[1].format_map(self).strip()) if found else stop(None)
 
 
 def _filled(template: str, facts: dict[str, Any]) -> str:
@@ -1232,6 +1468,15 @@ def say(
 
 # Names that keep their capital inside a sentence.
 _NAMES = ("GitHub", "Muxxy", "Jira")
+
+
+def _as_clause(text: str) -> str:
+    """A sentence to go inside another, after "but": its first sentence, with no capital, unless a name, and no
+    stop."""
+    line = next(iter(sentences(text)), "").rstrip(".…")
+    if line[:1].isupper() and (line[1:2].islower() or line[1:2] == " ") and not line.startswith(_NAMES):
+        return line[0].lower() + line[1:]
+    return line
 
 
 def inline(raw: str | None, voice: dict[str, Any] | None = None) -> str:
@@ -1395,6 +1640,7 @@ SAYS_WHAT = frozenset(
         "fix_spend_used",
         "fix_unfinished",
         "fix_changed_nothing",
+        "checks_still_fail",
         "security_no_verdict",
         "review_no_verdict",
         "insecure_no_round",

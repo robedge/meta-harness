@@ -6,7 +6,7 @@ import { useAdmin } from "../../components/Role";
 
 export const TITLES: Record<string, string> = {
   failed: "This task failed",
-  review_unresolved: "The review loop ended without a clean review",
+  review_unresolved: "The review loop stopped before the pull request merged",
 };
 
 // A run that ended without finishing, from its attempt_finished event.
@@ -22,9 +22,11 @@ export function TaskFailure({ task, status, events }: { task: Task; status: stri
   if (!title) return null;
   const runs = unfinished(events);
   // The reason is the Task Manager panel's, drawn once through Said, and the ways out are its moves. This box
-  // names only the runs and the log; a clean review kept from merging by a conflict is the one heading it changes.
+  // names only the runs and the log. A stopped review loop is headed by its card's summary, which the server words
+  // from its cause (supervisor/explain.py): a stopped check, a review that passed, findings left open. The page
+  // works none of it out, and only a task with no served diagnosis gets the plain heading.
   const diagnosis = task.standing?.diagnosis ?? null;
-  const heading = diagnosis?.kind === "clean_conflict" ? "The review passed, but a conflict blocks the merge" : title;
+  const heading = status === "review_unresolved" && diagnosis?.summary ? diagnosis.summary : title;
   return (
     <Alert color={status === "failed" ? "red" : "orange"} title={heading} icon={<IconAlertTriangle size={18} />} role="alert">
       <Stack gap="xs">

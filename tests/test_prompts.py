@@ -129,7 +129,6 @@ def _named_in_code() -> set[str]:
 FOR_THE_RELEASE_BEFORE = {
     "place-issue",
     "place-issue-input",
-    "fix-check-no-output",
     "repo-task-v6",
     "fix-v4",
     "plan-goal",

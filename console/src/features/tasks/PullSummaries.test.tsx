@@ -86,3 +86,16 @@ test("the task's facts badge the opening summary's source", () => {
   show(<OpeningSummaryBadge events={[summary(0, "files", "The run ended without a usable summary"), summary(1, "run", "Fixed the review's findings.")]} />);
   expect(screen.getByTestId("summary-source").textContent).toBe("Written by Muxxy");
 });
+
+test("a fix round whose run pushed nothing says it changed nothing, on its card, its timeline line and its step", () => {
+  const nothing = ev("pull_request_summary", { pr_url: "https://github.com/o/r/pull/9", fix_round: 2, source: "run", heading: "Summary", text: "The check fails outside the change.", changed: false }, "t:run-3");
+  const changed = ev("pull_request_summary", { pr_url: "https://github.com/o/r/pull/9", fix_round: 1, source: "run", heading: "Summary", text: "Fixed it.", changed: true }, "t:run-2");
+  expect(summariesOf([changed, nothing]).map((s) => [s.round, s.changed])).toEqual([[1, true], [2, false]]);
+  expect(summaryLine({ fix_round: 2, source: "run", changed: false })).toBe("The run wrote fix round 2's summary. Fix round 2 changed nothing");
+  expect(summaryLine({ fix_round: 1, source: "run", changed: true })).toBe("The run wrote fix round 1's summary");
+  // A summary from before changed was recorded (v1) says nothing of it.
+  expect(summaryLine({ fix_round: 1, source: "run" })).toBe("The run wrote fix round 1's summary");
+  show(<PullSummaries events={[changed, nothing]} />);
+  expect(within(screen.getByTestId("pull-summary-2")).getByText("Fix round 2 changed nothing")).toBeTruthy();
+  expect(within(screen.getByTestId("pull-summary-1")).getByText("Fix round 1")).toBeTruthy();
+});

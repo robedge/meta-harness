@@ -39,21 +39,37 @@ function show(standing: unknown = null) {
 
 test("a task the server found clean but conflicting says so, and leaves the buttons to its moves", () => {
   show({ owner: "operator", situation: "review_clean_conflict", moves: ["resolve_and_merge", "cancel"], recommended: "resolve_and_merge", diagnosis: CLEAN });
-  expect(screen.getByText("The review passed, but a conflict blocks the merge")).toBeTruthy();
+  // The heading is the card's summary, which the server words: a conflict only when it found one.
+  expect(screen.getByText(CLEAN.summary)).toBeTruthy();
   // The Task Manager's panel draws the moves: this says what happened, once, with no second set of buttons.
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.queryByText(/What to do/)).toBeNull();
 });
 
+test("a passed review that does not conflict is headed by the server's summary, which names no conflict", () => {
+  const unmerged = { ...CLEAN, summary: "The review passed, and the pull request has not merged" };
+  show({ owner: "operator", situation: "review_clean_conflict", moves: ["merge", "cancel"], recommended: "merge", diagnosis: unmerged });
+  expect(screen.getByText(unmerged.summary)).toBeTruthy();
+  expect(screen.queryByText(/conflict/)).toBeNull();
+});
+
 test("the browser works nothing out: with no served diagnosis, only the heading is said", () => {
   show();
-  expect(screen.getByText("The review loop ended without a clean review")).toBeTruthy();
+  expect(screen.getByText("The review loop stopped before the pull request merged")).toBeTruthy();
   expect(screen.queryByText(/fix rounds/)).toBeNull();
 });
 
-test("a served diagnosis is not drawn here: the reason is the Task Manager panel's", () => {
+test("a served diagnosis heads the box with its summary only: the reason is the Task Manager panel's", () => {
   show({ owner: "supervisor", situation: "review_unresolved_fix_again", moves: ["cancel"], recommended: null, diagnosis: ROUNDS });
-  expect(screen.queryByText(ROUNDS.summary)).toBeNull();
+  expect(screen.getByText(ROUNDS.summary)).toBeTruthy();
+  expect(screen.queryByText(ROUNDS.cause)).toBeNull();
   expect(screen.queryByText(ROUNDS.fix)).toBeNull();
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("a review loop a stopped check ended is headed by its cause, and says nothing of a review", () => {
+  const stopped: Diagnosis = { ...ROUNDS, kind: "check_limit_unknown", summary: "A check stopped at its time limit" };
+  show({ owner: "operator", situation: "check_limit_unknown", moves: ["retry", "cancel"], recommended: "retry", diagnosis: stopped });
+  expect(screen.getByRole("alert").textContent).toContain("A check stopped at its time limit");
+  expect(screen.getByRole("alert").textContent).not.toMatch(/review/i);
 });

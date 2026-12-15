@@ -21,6 +21,7 @@ from .test_planner import (  # noqa: F401 - migrated and registry are fixtures
     registry,
 )
 from .test_unstick import Tasks
+from supervisor.test_causes import _task as recorded
 
 
 @pytest.fixture
@@ -46,12 +47,15 @@ def world():
         yield client, tasks, events, goal
 
 
-def _aside(goal: dict, tasks: Tasks, status: str = "failed", held: str = "") -> tuple[str, str]:
-    """An issue the goal set aside: its ref, and its task's id, "" for one held before it had a task."""
+def _aside(
+    goal: dict, tasks: Tasks, status: str = "failed", held: str = "", record: dict | None = None
+) -> tuple[str, str]:
+    """An issue the goal set aside: its ref, and its task's id, "" for one held before it had a task. record: what
+    the task's stop recorded (its reason, kind and facts)."""
     ref, task_id = f"github:{goal['repos'][0]}#{uuid.uuid4().int % 10**9}", ""
     if not held:
         task = tasks.create(external_ref=ref, goal_id=goal["id"], title="t", name="t")
-        task.update(status=status)
+        task.update(record or {}, status=status)
         task_id = task["id"]
     with db.connect(autocommit=True) as conn:
         store.save_link(conn, ref, goal["id"], goal["repos"][0], "open", [], task_id or None)
@@ -101,6 +105,32 @@ def test_a_stopped_task_of_a_met_goal_is_started_again_and_its_goal_reopened(wor
     assert answer.status_code == 200 and answer.json()["reopened"] is True, answer.text
     assert tasks.took == [(task_id, *took)]
     assert _status(goal) == "active" and _link(ref)["set_aside"] is None
+
+
+@pytest.mark.parametrize(
+    ("cause", "complexity", "did"),
+    [
+        # Only a person lifts these: a stronger model stops the same way, so the task runs again at its own tier.
+        ("spend_limit", None, "retried it"),
+        ("goal_budget_ended", None, "retried it"),
+        # A system outside the task let it down: a plain retry goes on from the work its last run kept.
+        ("TimeoutError", None, "retried it"),
+        # The work's own end: a stronger model may get past it.
+        ("max_turns", "high", "retried it with a stronger model"),
+        ("nothing_changed", "high", "retried it with a stronger model"),
+    ],
+)
+def test_run_again_uses_a_stronger_model_only_for_a_failure_that_is_the_works(world, cause, complexity, did):
+    """Run again on a failed task reads its recorded cause by the Task Manager's rule (rules.stronger_for), and says
+    which retry it made."""
+    client, tasks, _, goal = world
+    ref, task_id = _aside(goal, tasks, record=recorded(cause))
+    _status(goal, "active")
+
+    answer = _retry(client, goal, ref)
+
+    assert answer.status_code == 200 and answer.json()["did"] == did, answer.text
+    assert tasks.took == [(task_id, "retry", "dave", complexity)]
 
 
 def test_a_held_issue_is_released_to_run(world):

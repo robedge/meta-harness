@@ -34,7 +34,7 @@ from meta_harness import said, shown
 from meta_harness import auth, budget_request, db, local_repos, owners, prompts
 from meta_harness import code_hosts
 from meta_harness.scheduler import holds
-from meta_harness.supervisor import moves, pulls, standing
+from meta_harness.supervisor import explain, moves, pulls, standing
 from meta_harness.tasks import (
     leaderboard,
     performance,
@@ -418,11 +418,13 @@ def create_app(
                     "said": task.get("said"),
                     "cause": cause,
                     "next": next_step,
+                    "summary": explain.stop_title(task),
                 },
                 task_id=task["id"],
                 actor=actor,
-                # The version that carries the change's kind, facts, reader words and failure diagnosis (said.py).
-                schema_version=4,
+                # The version that carries the change's kind, facts, reader words, failure diagnosis (said.py) and
+                # the title of the step a review loop stopped at (explain.stop_title).
+                schema_version=5,
             )
 
     @app.get("/health")

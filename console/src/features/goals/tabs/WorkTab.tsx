@@ -144,6 +144,7 @@ export function WorkTab(props: GoalTabProps) {
       {working.length > 0 && <GoalProgress issues={working} all={progress ?? undefined} spend={spend} budget={goal.max_usd} goal={goal} onSpend={() => showSpend()} />}
       <ListBox count={issues.length} split={(progress ?? []).filter((i) => i.split_in_place).length}>
       {issues.length > 0 && progress && shownView === "board" ? (
+        <>
         <GoalBoard
           issues={onBoard}
           all={progress}
@@ -156,13 +157,11 @@ export function WorkTab(props: GoalTabProps) {
           needs={goalNeeds}
           goalPaused={goal.status === "paused"}
           onNeedDone={reload}
-          actions={(i) => (
-            <>
-              <HeldActions goalId={goal.id} label={goal.label} issue={i} readOnly={!open} onChanged={() => reload()} />
-              {open && <UndoSplit goalId={goal.id} issue={i} onChanged={() => reload()} />}
-            </>
-          )}
+          actions={(i) => <HeldActions goalId={goal.id} label={goal.label} issue={i} readOnly={!open} onChanged={() => reload()} />}
         />
+        {/* The Board draws no card for a split issue, so Undo split sits below it, as below the Graph. */}
+        {open && <UndoSplits goalId={goal.id} issues={working} onChanged={() => reload()} />}
+        </>
       ) : issues.length > 0 && progress && shownView === "graph" ? (
         <>
           <GoalGraph issues={onBoard} all={progress} tasks={tasks} ended={!open} needs={goalNeeds} onNeedDone={reload} />

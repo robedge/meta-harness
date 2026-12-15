@@ -1,6 +1,7 @@
 import type { MhEvent } from "../../api";
 import { moneyText, usd } from "../../money";
 import { say, sayInline, sayServed, type Served } from "../../said";
+import type { ChecksPayload, DrivenPayload, MergeChecksPayload, RemedyPayload, StatusPayload } from "./api";
 import { provenanceLine } from "./provenanceHeaders";
 import { writingLine } from "./writing";
 import { summaryLine } from "./summaries";
@@ -51,6 +52,12 @@ export interface Step {
   times?: number;
   first?: string;
   before?: number;
+  // A step after which the code host runs the pull request's checks again: while it is the newest, the path waits
+  // for them.
+  startsChecks?: boolean;
+  // A detail the server wrote for people whole: a said.py sentence at the reader's voice, or a remedy's words from a
+  // said.py kind. The writer (said.ts) leaves it as it is, as it leaves the words withWait gives.
+  served?: boolean;
 }
 
 // One pass through the stages, and why the task came back to start it.
@@ -60,10 +67,11 @@ export interface Row {
 }
 
 // What a merge commit's checks say, in a few words. A repo may name the check that says a merge is live (its
-// deploy): then the step says the change is live, or that the deploy failed, which is what the operator asks.
-export function mergeChecksTitle(p: Record<string, any>): string {
+// deploy): then the step says the change is live, or that the deploy failed or stopped before it finished, which is
+// what the operator asks.
+export function mergeChecksTitle(p: MergeChecksPayload): string {
   if (p.live === true) return "Live";
-  if (p.live === false) return "The deploy failed";
+  if (p.live === false) return (p.stopped ?? []).some((c) => c.name === p.deploy_check) ? "The deploy stopped" : "The deploy failed";
   return `Merge commit's checks ${p.state}`;
 }
 
@@ -110,11 +118,61 @@ export function withBaseFailures(found: string, inherited: readonly string[] | u
   return [found, onBaseToo(inherited)].filter(Boolean).join(". ");
 }
 
-// What a pull request's checks say, as a person would.
-const CHECKS: Record<string, string> = { passed: "Checks passed", failed: "Checks failed", pending: "Checks running", none: "Checks haven't started", missing: "Checks haven't started" };
+// What a pull request's checks say, as a person would. Why a check stopped is the server's to say: the status that
+// ends the task on it carries the sentence, which the stopped step shows (steps).
+const CHECKS: Record<string, string> = {
+  passed: "Checks passed", failed: "Checks failed", pending: "Checks running", none: "Checks haven't started", missing: "Checks haven't started",
+  stopped: "Checks stopped", replaced: "A newer commit's checks took over",
+};
+// What a pull request's checks in this state say, in the words the path uses for them, for every page that names
+// them: the Board's badge says them too. A state this does not know reads as its bare name.
+export const checksTitle = (state: string): string => CHECKS[state] ?? `Checks ${state}`;
+// The tone of a commit's checks step: a failure is the work's, and a stop or a newer commit's checks are nobody's.
+const checksTone = (state: string): Tone => (state === "passed" ? "ok" : state === "failed" ? "bad" : "plain");
+
+// The remedies the wait for a pull request's checks, and the default branch's repair, record when they run checks
+// again (run_service/checks_again.py). Each is a step of the path, in the remedy's own words. The Task Manager's own
+// restart of checks that never started is a remedy of the same name, and stays a note of what it did.
+const CHECKS_AGAIN = ["start_checks", "rerun_checks", "restart_checks"];
+const checksAgain = (e: MhEvent, p: RemedyPayload): boolean => CHECKS_AGAIN.includes(p.remedy) && e.actor !== "supervisor";
+
+// What a run of checks again says happened, in its own words: which checks stopped or failed and how, then what Muxxy
+// did. Null for any other remedy. The path and the terminal both say it so.
+export function checksAgainWords(e: MhEvent): string | null {
+  const p = (e.payload ?? {}) as RemedyPayload;
+  // A remedy's words are clauses, each a sentence here, starting with a capital.
+  const capital = (part: string) => part.charAt(0).toUpperCase() + part.slice(1);
+  return checksAgain(e, p) ? joinSentences(capital(String(p.because ?? "")), capital(String(p.did ?? ""))) : null;
+}
+// The title of such a step: the checks run again, whatever stopped or failed them, which its words say.
+export const CHECKS_AGAIN_TITLE = "Checks started again";
 
 // Join sentences from the server without adding a second full stop to a sentence that already has one.
 const joinSentences = (...parts: string[]): string => parts.filter(Boolean).map((part) => part.endsWith(".") ? part : `${part}.`).join(" ");
+
+// Whether a served sentence (said.py `served`) carries the server's words at each voice, as every one with a kind
+// does: an event from before them has only the reason, which the writer cleans.
+const hasWords = (served: Partial<Served> | null | undefined): served is Partial<Served> => !!served && Object.keys(served.wordings ?? served.voices ?? {}).length > 0;
+
+// The send-backs for the review loop whose loop then reviewed the pull request, by position: a review run, or a review
+// recorded, after it and before the next time the task was sent back. A send-back with none ran only its checks: its
+// last review passed at the pull request's head and stood (run_service/workflows.py _resume).
+function reviewedAfter(events: MhEvent[]): Set<number> {
+  const found = new Set<number>();
+  let reviewed = false;
+  for (const e of [...events].sort((a, b) => b.position - a.position)) {
+    const p = e.payload ?? {};
+    const review = (e.event_type === "run_prompt" && p.kind === "review" && !SECURITY_TEMPLATE.test(String(p.template ?? "")))
+      || (e.event_type === "attempt_finished" && p.tier === "review")
+      || e.event_type === "pull_request_reviewed";
+    if (review) reviewed = true;
+    if (e.event_type === "task_driven" || e.event_type === "task_retried" || e.event_type === "task_recovered") {
+      if (reviewed && e.event_type === "task_driven") found.add(e.position);
+      reviewed = false;
+    }
+  }
+  return found;
+}
 
 const PARKED: Record<string, string> = {
   ready: "Ready to merge",
@@ -219,6 +277,15 @@ export function steps(events: MhEvent[]): Step[] {
   let earlier = null as Step | null;
   let earlierCanNameTier = false;
   let pull = "";
+  // The step of a commit's checks that stopped, until the next step: the status that ends the task on it says why,
+  // on that one step (pull request), or once beside the merge commit's.
+  let stoppedChecks = null as Step | null;
+  let stoppedMerge = null as Step | null;
+  // The send-backs for the review loop that a review followed.
+  const reviewed = reviewedAfter(events);
+  // The server's sentence for the Task Manager's newest decision (task_standing v5 said), which a send-back it makes
+  // next says: the decision it acted on.
+  let decided = null as Partial<Served> | null;
   const endWait = (time: string) => {
     if (wait && !wait.end) wait.end = time;
     wait = null;
@@ -297,10 +364,32 @@ export function steps(events: MhEvent[]): Step[] {
         // Its status change to queued, recorded with it, already starts the wait.
         break;
       case "task_status_changed": {
-        const to = String(p.to);
-        const reason = moneyText(String(p.reason ?? ""));
-        const cause = moneyText(String(p.cause ?? "")) || reason;
-        const next = moneyText(String(p.next ?? ""));
+        const status = p as StatusPayload;
+        const to = String(status.to);
+        const reason = moneyText(String(status.reason ?? ""));
+        const cause = moneyText(String(status.cause ?? "")) || reason;
+        const next = moneyText(String(status.next ?? ""));
+        // The server's sentence for the change, at the reader's voice; the reason cleaned for an event from before it.
+        const served = sayServed(status.said, status.reason);
+        const words = hasWords(status.said);
+        if (to === "review_unresolved" && stoppedChecks && out.at(-1) === stoppedChecks) {
+          // A stopped check ended the review loop: the checks step is where the task stopped, titled from its cause
+          // (its card's summary) and saying what stopped and why once, in the plain tone, since a stop is no failure
+          // of the work. No second step repeats it.
+          Object.assign(stoppedChecks, { kind: "parked", title: status.summary || stoppedChecks.title, detail: served, served: words, tone: "plain", end: null, url: pull || undefined });
+          wait = stoppedChecks;
+          stoppedChecks = null;
+          break;
+        }
+        if (to === "closed" && stoppedMerge && out.at(-1) === stoppedMerge && served) {
+          // A merge commit's check that stopped is the default branch's repair's: the status that closes the task says
+          // so once, on the merge commit's checks step, and the outcome repeats none of it.
+          Object.assign(stoppedMerge, { detail: served, served: words });
+          stoppedMerge = null;
+          ended = null;
+          add({ key: `p${e.position}`, kind: "end", column: 4, title: ENDS[to][0], detail: "", tone: ENDS[to][1], start: time, end: time });
+          break;
+        }
         // A task that failed and then runs again was retried: its failure was an earlier try's, and is no outcome.
         if (ended && !ENDS[to]) {
           const causeOnly = endedNext ? ended.detail.replace(` ${endedNext}`, "") : ended.detail;
@@ -320,15 +409,27 @@ export function steps(events: MhEvent[]): Step[] {
           endedNext = to === "failed" ? next : "";
           if (ended && endedNext) ended.detail = joinSentences(ended.detail, endedNext);
         }
-        else waitFor({ key: `p${e.position}`, column: 4, title: `${PARKED[to] ?? to}${to === "ready" && pullNumber(pull) ? ` pull request #${pullNumber(pull)}` : ""}`, detail: reason, tone: "warn", start: time, url: pull || undefined }, "parked");
+        // A review loop that stopped with no review's findings standing is titled from its cause, as its card is
+        // (summary): only one whose review left findings is "Review unresolved".
+        else waitFor({ key: `p${e.position}`, column: 4, title: `${(to === "review_unresolved" && status.summary) || (PARKED[to] ?? to)}${to === "ready" && pullNumber(pull) ? ` pull request #${pullNumber(pull)}` : ""}`, detail: reason, tone: "warn", start: time, url: pull || undefined }, "parked");
         break;
       }
       case "task_retried":
         queuedAgain(time, `p${e.position}`, `${p.action === "merge" ? "Merge requested" : "Retried"} by ${who}`, p.max_usd ? `with a spend limit of ${usd(p.max_usd)}` : "");
         break;
-      case "task_driven":
-        queuedAgain(time, `p${e.position}`, `Sent back for its ${p.action} by the Task Manager`, moneyText(String(p.why ?? "")));
+      case "task_driven": {
+        // Sent back through its review loop, the task is reviewed only when its last review did not pass at the pull
+        // request's head: the title says which happened, from whether a review followed.
+        const driven = p as DrivenPayload;
+        const what = driven.action === "review" && !reviewed.has(e.position) ? "checks" : driven.action;
+        // Why, in the server's sentence for the decision it acted on, or its reason for one from before them.
+        const words = hasWords(decided);
+        const why = words ? sayServed(decided) : moneyText(String(driven.why ?? ""));
+        decided = null;
+        queuedAgain(time, `p${e.position}`, `Sent back for its ${what} by the Task Manager`, why);
+        if (words && wait) wait.served = true;
         break;
+      }
       case "task_recovered":
         queuedAgain(time, `p${e.position}`, "Recovered by the Task Manager", moneyText(String(p.why ?? "")));
         break;
@@ -354,11 +455,29 @@ export function steps(events: MhEvent[]): Step[] {
         }
         break;
       }
-      case "remedy_applied":
+      case "remedy_applied": {
+        const remedy = p as RemedyPayload;
+        if (checksAgain(e, remedy)) {
+          // The wait for the checks, or the default branch's repair, ran checks again: a step of its own where it
+          // happened, saying which checks stopped or failed and what Muxxy did, in the remedy's own words (a said.py
+          // kind), with what comes next on its hover. The default branch's is beside the merge.
+          const base = String(remedy.situation ?? "").startsWith("base_");
+          const step = add({
+            key: `p${e.position}`, kind: "checks", column: base ? 4 : 2, title: CHECKS_AGAIN_TITLE,
+            detail: checksAgainWords(e) ?? "", tone: "plain",
+            start: lastEnd(time), end: time, url: !base && pull ? `${pull}/checks` : undefined, startsChecks: !base,
+            // An event that names its checks (v2) has words from a said.py kind; an older one's were written for the log.
+            served: Array.isArray(remedy.checks),
+          });
+          if (remedy.next) step.more = [say(remedy.next)];
+          break;
+        }
         // What the supervisor or the planner did to unstick it, on the step it started.
-        note(`Unstuck: ${p.did}${p.of ? ` (try ${p.try} of ${p.of})` : ""}. Next: ${p.next}`);
+        note(`Unstuck: ${remedy.did}${remedy.of ? ` (try ${remedy.try} of ${remedy.of})` : ""}. Next: ${remedy.next}`);
         break;
+      }
       case "task_standing": {
+        decided = (p.said as Partial<Served> | undefined) ?? null;
         // A wait on an outside system is a step of its own, in the stage the task was in, from the Task Manager's
         // first word of it until the next: the outage held the task, and nobody was asked.
         const open = out.at(-1);
@@ -429,12 +548,19 @@ export function steps(events: MhEvent[]): Step[] {
           detail: Array.isArray(p.files) ? `${p.files.length} file${p.files.length === 1 ? "" : "s"} changed` : "", tone: "plain", start: time, end: time, url: pull,
         });
         break;
-      case "pull_request_checks":
-        add({
-          key: `p${e.position}`, kind: "checks", column: 2, title: CHECKS[String(p.state)] ?? "Checks", detail: withBaseFailures((p.failed ?? []).join(", "), p.inherited),
-          tone: p.state === "passed" ? "ok" : p.state === "failed" ? "bad" : "plain", start: lastEnd(time), end: time, url: pull ? `${pull}/checks` : undefined,
+      case "pull_request_checks": {
+        // A stop names its checks until the status that ends the task on it says why; a newer commit's checks
+        // taking over names none. A state the path does not know shows its bare title.
+        const checks = p as ChecksPayload;
+        const state = String(checks.state);
+        const named = state === "stopped" ? (checks.stopped ?? []).map((c) => c.name) : (checks.failed ?? []);
+        const step = add({
+          key: `p${e.position}`, kind: "checks", column: 2, title: CHECKS[state] ?? "Checks", detail: withBaseFailures(named.join(", "), checks.inherited),
+          tone: checksTone(state), start: lastEnd(time), end: time, url: pull ? `${pull}/checks` : undefined,
         });
+        stoppedChecks = state === "stopped" ? step : null;
         break;
+      }
       // The base came into a reviewed pull request before it merged: whether its review stands, or why the next
       // round runs, in the server's words.
       case "base_brought_in":
@@ -561,12 +687,19 @@ export function steps(events: MhEvent[]): Step[] {
       case "pull_request_merged":
         add({ key: `p${e.position}`, kind: "merged", column: 4, title: "Merged", detail: e.actor ? `by ${actorName(e.actor)}` : "", raw: `as ${String(p.merge_sha ?? "").slice(0, 12)}`, tone: "ok", start: time, end: time, url: String(p.pr_url ?? pull) });
         break;
-      case "merge_checks":
-        checked.set(String(p.merge_sha ?? ""), add({
-          key: `p${e.position}`, kind: "merge_checks", column: 4, title: mergeChecksTitle(p), detail: withBaseFailures(p.live === true ? `${p.deploy_check} passed` : (p.failed ?? []).join(", "), p.inherited),
-          tone: p.state === "passed" ? "ok" : p.state === "failed" ? "bad" : "plain", start: lastEnd(time), end: time,
-        }));
+      case "merge_checks": {
+        // Checks that stopped on the merge commit are the default branch's repair's: the status that ends the task
+        // says so, on this step (stoppedMerge), and the step is plain, since no failure is the work's.
+        const merge = p as MergeChecksPayload;
+        const stops = (merge.stopped ?? []).length > 0;
+        const step = add({
+          key: `p${e.position}`, kind: "merge_checks", column: 4, title: mergeChecksTitle(merge), detail: withBaseFailures(merge.live === true ? `${merge.deploy_check} passed` : (merge.failed ?? []).join(", "), merge.inherited),
+          tone: stops && merge.state !== "failed" ? "plain" : checksTone(String(merge.state)), start: lastEnd(time), end: time,
+        });
+        checked.set(String(merge.merge_sha ?? ""), step);
+        stoppedMerge = stops ? step : null;
         break;
+      }
       case "shipped_version": {
         // The release can come out after the task closed, so its step goes right after its merge's checks.
         const made: Step = {
@@ -598,7 +731,7 @@ export function steps(events: MhEvent[]): Step[] {
   // says so: otherwise it shows a finished run and nothing happening.
   const newest = out.at(-1);
   if (newest?.end) {
-    const pushed = newest.kind === "pull_request" || (newest.kind === "run" && newest.tone === "ok" && pull !== "");
+    const pushed = newest.kind === "pull_request" || newest.startsChecks || (newest.kind === "run" && newest.tone === "ok" && pull !== "");
     const waiting = pushed
       ? { title: "Waiting for the pull request's checks", detail: "GitHub is running the repo's checks on the new commit. The review starts when they pass.", column: 2, kind: "checks" as StepKind }
       : newest.kind === "merged"
@@ -611,6 +744,7 @@ export function steps(events: MhEvent[]): Step[] {
   const same = (a: string, b: string) => a.replace(/[.…]$/, "").toLowerCase() === b.replace(/[.…]$/, "").toLowerCase();
   for (const step of out) {
     const { detail } = step;
+    if (step.served) continue;
     const plain = sayInline(detail);
     if (same(plain, detail)) continue;
     step.raw ??= detail;

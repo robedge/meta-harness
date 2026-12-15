@@ -185,7 +185,7 @@ async def test_a_rerun_after_a_persons_retry_at_the_same_head_records_its_own_ev
     monkeypatch.setattr(activities.events, "emit", lambda kind, payload, **fields: ids.append(fields["event_id"]))
 
     for retries in (0, 0, 1):
-        await activities._record_rerun("t-1", "h1", ["tests"], 2, "checks_failed", "a fix run", retries=retries)
+        await activities._record_rerun("t-1", "h1", ["tests"], 2, "checks_failed", "checks_rerun", retries=retries)
 
     assert ids[0] == ids[1] == activities.events.stable_id("t-1", "rerun_checks", "h1"), "the id it always had"
     assert ids[2] != ids[0]

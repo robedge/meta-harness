@@ -539,6 +539,15 @@ protections.
   conclusion and what GitHub wrote on the job (its annotations, `GitHub._endings`). A newer run that replaces a
   workflow run says so on its first job only, so the other canceled jobs of that run read as replaced too. No code
   outside `code_hosts/` reads a conclusion (`tests/test_check_endings.py`).
+- **Which checks stand.** GitHub lists the check runs of every workflow run on a commit, and leaves out only the
+  older attempts of one run. A pull request closed and reopened starts its workflows as new runs, and the commit
+  keeps the old ones too. So the adapter leaves out the check runs of a workflow run that a newer run of the same
+  workflow took the place of: one started by the same event for the same branch or tag (`GitHub._standing`). Newer is
+  the higher `run_number`. A run of the same workflow from another event, such as a push beside a pull request, stands
+  beside it, as on GitHub's merge box. So does a run for another branch or tag, such as a tag pushed on the commit. The
+  adapter reads the commit's workflow runs (`CodeHost.workflow_runs`) only when two GitHub Actions check runs share a
+  name and come from different runs. It keeps what it read until a check of a run it has not seen shows. Every reader
+  of a commit's checks gets this: the run's wait, the Task Manager, the sweep, base repair and the Checks tab.
 - **Merges tied to one commit.** After a clean review, Muxxy merges only the commit that was reviewed. A merge asked
   for directly uses the latest commit. If the base branch has changed, Muxxy brings it in and waits for the checks
   again. It also reviews again unless the diff is the same.
@@ -741,21 +750,30 @@ them. An issue is in Needs attention only when `GET /v1/needs` asks about it, by
 ref or its task. Its card and the Graph show that need's button (`needOf` in `GoalBoard.tsx`). A task that failed or
 was canceled, with no need, is in Stopped, which shows only when it has a card. An issue with no task is Done
 when it is closed or its pull request has merged. A card offers no Fix with AI once its pull request has merged.
+A task Muxxy holds for its repo's time limit for a check (`actions.held_by_muxxy`) sits in In review, as work an
+outside system holds does, with the Task Manager's sentence. A card shows its line under its status only when
+`says_shown` is true: checks failed, a check stopped, a held task, or a wait on an issue that needs you. The card's
+checks badge knows `stopped` and `replaced`, both gray. `pull_request_view` (`planner/progress.py`) passes
+`replaced` through, with the newer commit in `head`.
 
 **A split issue** stands where its parts do (`split_column` in `planner/board.py`). It is Done once every part is
 done, in Needs attention while a part needs a person, Stopped when a part stopped and none is running or in review,
 Running while a part runs, In review while a part is in review, and Queued while its parts that are left only wait. In a paused goal its line says those parts are
 paused with the goal, and a task that holds for the pause is Queued, never Running. A paused goal's Board names its
 Running column Paused: it holds only runs finishing their step. Every unfinished card in a paused goal is labeled
-Paused, or Pausing while its run finishes its step (`shown_of` in `planner/board.py`). Its card says how its parts stand and names each that needs you. It offers that part's
-need (`need_ref`), and Undo split while none of its parts is at work ([Sizing and splitting
-issues](#sizing-and-splitting-issues)). The progress figure counts the parts and leaves the split issue out.
+Paused, or Pausing while its run finishes its step (`shown_of` in `planner/board.py`). The Board draws no card for a
+split issue whose parts run in its place (`split_in_place`): each part's card says what it was split from and offers
+its own need. Its Graph node says how its parts stand, names each that needs you and offers that part's need (`need_ref`). Undo split shows on its Table row and below the Board and the Graph while none of its parts is at work
+([Sizing and splitting issues](#sizing-and-splitting-issues)). The progress figure counts the parts and leaves the split
+issue out.
 
 **The Repos page** (`console/src/features/repos`) lists each repo with an open goal or a registry entry, a failing
 base first. Its Health tab reads `GET /v1/repos/health` (`planner/repo_health.py`): whether the base's newest
 checked commit passes on the code host and in the sandbox, the fix task for a failing base, how long the checks
 usually take, the checks rerun in the last seven days, the repo's goals, tasks and pull requests, and the last change
-that went live. A check's usual time is its newest passing run's, as the wait for a pull request's checks reads it
+that went live. It counts the reruns from each `remedy_applied` event's `checks`, or from an older event's words.
+The last deploy is running, passed, failed or stopped. A stopped deploy ended before it finished, which is no failure
+of the change. A check's usual time is its newest passing run's, as the wait for a pull request's checks reads it
 (`CodeHost.usual_seconds`). The check names it shows are `CodeHost.check_names`, which a run's and a plan's prompts read
 too. The answer is kept by who may see it (`kept.py`) and dropped when an event changes a repo's base or checks. A repeating pass, every 30 seconds, reads the checks from the code host, so a page never waits on it once a repo has been read, and an unreachable code host leaves the last answer in place. The Activity tab
 shows each repo's pull requests from `GET /v1/activity`, and the Settings tab holds the repositories' configuration.
@@ -840,9 +858,9 @@ it goes on without a person, and which known problems it must prevent.
    again, or merge what passed the merge test. The same holds for a retry after a system failure or with a stronger
    model.
 5. **A failing step is not repeated without limit.** The Task Manager sends a task back at most three times. Where it
-   can it changes the step: a stronger model first, then a person. At Assertive, Muxxy sets the work aside in place
-   of asking a person. At YOLO, it takes the best move it may take itself while that move has tries left, and sets
-   the task aside once none is left.
+   can it changes the step: a stronger model first, for a failure that is the work's, then a person. At Assertive,
+   Muxxy sets the work aside in place of asking a person. At YOLO, it takes the best move it may take itself while
+   that move has tries left, and sets the task aside once none is left.
 6. **A person is asked only for a decision or a permission that is theirs to give.** The ask says what happened in
    two lines. It offers actions ordered by expected outcome, best first. Each action is a button that does the whole
    job and says what it may spend. Reading something is never the action asked for.
@@ -891,7 +909,7 @@ recommended:
 1. Merge it: a review passed the commit and its checks passed.
 2. Clear what blocks the merge, such as a conflict with the base.
 3. Fix the findings that fail the merge test.
-4. Try again with a stronger model, once.
+4. Try again with a stronger model, once, for a failure that is the work's.
 5. Close it, when other merged work already covers it.
 6. Ask a person, with the actions that remain as buttons, best first. At Assertive, set it aside, finish the rest,
    and list it in the goal's report with a button to try it again. At YOLO, take the best of those actions that
@@ -906,13 +924,17 @@ A failed task's moves come from what lifts its cause (`failures.CAUSES` `lift`),
 - **A person's step comes first,** such as editing the issue, adding a model key or fixing a setting. Its button is
   the first move, and Retry follows it.
 
+The Task Manager decides a failed task by its cause first, and sends a stronger model only for a failure that is the
+work's (`failures.stronger_serves`). [Who acts on a task](#who-acts-on-a-task) gives the order, under A failed task.
+
 The list of needs reads the same answer (`actions.after_failure`). It offers Retry only when a new run can pass now,
 and the task's page, labeled for the step, when a person's step comes first. A cause Muxxy waits out gives no need.
 At YOLO, a stop that Assertive would set aside takes the first move its buttons offer that Muxxy may take itself:
 Retry, a stronger model's fix rounds, or Resolve and merge (`moves.taken_at_yolo`, `rules._first_move`). The
 decision is Muxxy's (`yolo_first_move`), and it does what the button does: a failed task runs again, and a task
 parked at its pull request goes back through its review loop. Each such move is one of the task's drives, so the
-Task API's cap of three bounds it. While the task's cause holds, Muxxy sets it aside instead. While a system a run
+Task API's cap of three bounds it. While the task's cause holds, Muxxy sets it aside instead. A cause that one of
+these moves lifts holds once that move has used its tries. While a system a run
 needs is down, the move waits for it.
 
 A task that failed on its own work, asked of a person or set aside, has no recommended move. Its sentence says what
@@ -992,7 +1014,8 @@ Each rule prevents a known way for work to stop or be wasted:
   done with nothing built.
 - **Keep up with the base.** A mergeable pull request merges however many tries its task has used. One whose review or
   conflict stays unresolved can start over, once by default, before anyone is asked
-  (`supervisor/remedies/start_over.py`). Checks that fail on the base get fixed, and runs and reviews are told which
+  (`supervisor/remedies/start_over.py`). One whose checks still fail after a fix that changed nothing never does: its
+  work may be right. Checks that fail on the base get fixed, and runs and reviews are told which
   fail. A reviewer checks any claim that a check already failed on the base.
 - **End waits that can never succeed,** such as a hold for a budget that cannot be raised, or for a run whose pull
   request a person already merged on the code host. A canceled goal asks for nothing.
@@ -1010,7 +1033,12 @@ Each rule prevents a known way for work to stop or be wasted:
 - **Send a model only a failure that is the work's.** The wait for a pull request's checks asks `failures.of_check`
   whose each check that did not pass is ([Review loop](#review-loop)). Muxxy starts a stopped check again, and a fix
   run starts only for a failure of the change. On 2026-12-14 GitHub stopped a check at its 10-minute limit twice, and
-  each stop got a fix run told that the check gave no output.
+  each stop got a fix run told that the check gave no output. No prompt says a check gave no output. The Task
+  Manager decides a failed task from its recorded cause first (`rules._failed`), as it decides a stopped review loop
+  (`rules._parked`). A stronger model runs only for a cause `failures.stronger_serves` allows. That is a cause a new
+  run or a stronger model lifts, or the work's own end a stronger model may get past (`Cause.stronger_helps`: a turn
+  or time limit, a run that changed nothing). A record whose cause the table lacks may get one too. A cause only a
+  person lifts, a wait, what only a person gives, a full disk and a conflict to resolve get none.
 - **Keep each ask small and consistent.** One action handles many stuck tasks. Each page has one sentence for a
   plan's decision (`actions.plan_decision`), and its parts update together. New goal compares a goal with the open
   ones.
@@ -1288,6 +1316,24 @@ title, statement and specification text, then saves the goal with the picked rep
 `repo_reasons`. When the pick fails or names no repo, the route refuses the request with the pick's reason and
 saves nothing, so a stored goal always has a repo. New goal leaves Repositories optional for these goals, and
 the goal page shows each picked repo's reason.
+
+**A repo a plan links to** (`planner/linked_repos.py`). A planning run can name repos the goal's code links to,
+in the `needs_repos` field of its last `plan_summarized` event (`plans.latest_needs_repos`). When
+`planning.collect` saves the run's plan, `linked_repos.take` reads the goal again from the store: sizing and the
+writing pass ran since the goal was read, and a person may have changed it meanwhile. So an edit to the goal's
+repos made then stands. A met or canceled goal takes nothing. `take` keeps each name the goal lacks that the
+owner can push to: `reach.offered` lists it for the owner with `write` access, matched whatever its case. It
+drops the rest. A sysadmin goal takes none. The kept repos go after the goal's repos through `change_with`, each
+with the reason "A plan found code in <first repo> that links to it." One planning run then starts that revises
+the saved plan, as Plan again does, so it reads the new repos at `/repos/<owner>/<name>` and can write tasks for
+them. Its `external_ref` ends in `:repos`, which `planning_spend` counts as the planner's own. On a watching
+goal's open intake, the run keeps the added repos, though the intake's issues name only the goal's own. A run
+that adds nothing starts no further run, so the goal's repos only grow and the chain ends. A goal whose plan is
+not being made, such as a paused one, takes the repos and gets no run, as Plan again reads them. `take` returns
+the goal it read, so the steps of `collect` after it start their runs with the added repos. The planner logs once
+a failed read of the owner's GitHub connection, a change the store refuses, or a run that cannot start, and the
+saved plan stands. The sweep and a read of the plan's page both collect, so both pass `change_with`. No planning
+run starts for a met or canceled goal, whoever asks: `planning.start` refuses it.
 
 **An issue whose code is in another repo** (`planner/issue_repo.py`). A goal's repos can be wrong for one of its
 issues: New goal fills in the last goal's repos, and a Jira issue that names no repo takes the goal's one repo
@@ -1683,9 +1729,8 @@ Before making a task, a sweep holds an issue if:
   that finds the code elsewhere still holds it ("An issue whose code is in another repo").
   The goal's planning run is also told the registered repos the goal lacks, which it cannot read
   (`planning.other_repos`, the prompt `plan-goal-other-repos`). When it finds part of the work in one, it names it in
-  `plan_summary`'s `needs_repos`, and the planner adds the repo to the goal and plans again with it open to read
-  (`service.gain_repos`, as a described change). Only the planning tools of a run on an installed coding tool take
-  `needs_repos`, so only a local deployment's goals gain repos this way.
+  `plan_summary`'s `needs_repos`, and the planner adds the repo when the owner can push to it and plans again with
+  it open to read ("A repo a plan links to"). Only a local deployment's goals are told of these repos.
 - It changes a workflow file, and the goal's access can't push it or can't be read.
 - It's an outsider's issue.
 - It's the same work as an earlier issue in the goal (`planner/copies.py`).
@@ -1732,7 +1777,7 @@ by the rule admission locks by, unless it stands alone (`splits.order`). The dra
 which the operator can edit. The split files each part with that line naming the issues the earlier parts became
 (`split_issue`). The tracker reads it, and the sweep holds the part until they close.
 
-A person can take a split back with Undo split on the split issue in Board, Graph or Table (`planner/undo_split.py`,
+A person can take a split back with Undo split below the Board or the Graph, or on the split issue's Table row (`planner/undo_split.py`,
 `POST /v1/goals/{id}/issues/undo-split`). Parts already done stay done. Each part not done is closed in its tracker as
 won't do (`close_unplanned`) after a comment "Taken back into <original>". Its waiting task is canceled, and it leaves
 the goal. The original loses its split and gets a comment naming the parts it took back. It runs as one task whatever
@@ -1939,10 +1984,12 @@ Each status change a workflow writes and each Task Manager decision has a kind a
 `reason_kind` and `reason_facts` on the task, and `kind` and `facts` on the decision. The facts are small: a pull
 request's number, an issue's key, a round, check names. `said.py` `KINDS` holds one sentence for each kind: what
 happened and what comes next, two sentences at most at low detail, at each tone and detail. The task read, the
-`task_status_changed` v4 event and the `task_standing` v5 event carry `said`: the words at the default setting, its
+`task_status_changed` v5 event and the `task_standing` v5 event carry `said`: the words at the default setting, its
 `wordings` at every tone and detail, the kind and the raw reason. `said.ts` `sayServed` picks the reader's tone and detail from them.
-The v4 event also has `cause` and `next`. For a change to `failed` they are what stopped the task and what would
-let it go on, from its diagnosis (`said.failure`, which reads `said.stop`). For any other change both are null. A reason with no kind,
+The status event also has `cause` and `next`. For a change to `failed` they are what stopped the task and what would
+let it go on, from its diagnosis (`said.failure`, which reads `said.stop`). For any other change both are null. Its
+`summary` is the card's summary of a review loop that stopped with no review's findings standing
+(`explain.stop_title`), and it titles the step the task stopped at. It is null otherwise. A reason with no kind,
 from an older record, is cleaned instead, by the same rules in `said.py` and `said.ts` (`tests/said_cases.json`).
 The raw reason stays under Details.
 Updates, Overview reports and answers, narratives and next steps are written in the planner's voice
@@ -1964,7 +2011,9 @@ serves its moves, the one recommended, and the diagnosis of a failure (`supervis
 words for the diagnosis its cause names, or for the one `failures.from_words` finds in a record with no cause. A failure
 no rule writes names its cause in the sentence `said.py` has for the record's kind. A record with no kind names its
 line as recorded, in the words a person reads (`said.inline`). Its fix is the move that lifts the cause, which the
-task's buttons offer first. For a change the run needs that has not merged, the fix says Muxxy waits for it. Each goal serves its
+task's buttons offer first. For a change a failed task's run needs that has not merged, the fix says Muxxy waits for
+it. A review loop that stopped on such a change goes back to review with the retry waits, so its fix says to retry
+once the change is on the default branch. Each goal serves its
 moves, its budget alert and its cancel effects (`planner/goal_moves.py`). Each issue on a goal's Board serves its column
 and its line (`planner/board.py`). The plan serves its decision, with its blocking findings and Review again. A step
 Muxxy takes at the goal's autonomy is left out of every one of them. `tests/planner/test_needs.py` reads every console
@@ -2271,10 +2320,13 @@ workflow tries its candidates in order.
 - **Next tier:** the next candidate runs only after a failure that it could avoid. [Running a
   candidate](#running-a-candidate) lists these failures. After the last candidate, `escalate` in `on_exhausted` allows
   the next tier up, within the ceiling.
-- **Pinned tasks:** a pin names the task's candidates. Pinned tasks, reviews and fixes skip routing and never move up
-  a tier.
+- **Pinned tasks:** a pin names the task's candidates. Pinned tasks and reviews skip routing and never move up a
+  tier. A fix run uses the pair that wrote the pull request, unless a sent-back task's floor is above that pair's tier
+  ([Restarts and send-backs](#restarts-and-send-backs)).
 
-The `task_routed` event records the decision and its cost. Run, task and goal limits don't include that cost.
+The `task_routed` event records the decision and its cost. Every route records one (`RunTask._route`): a first
+run's, each escalation's, parallel attempts' and a sent-back task's fix runs'. Run, task and goal limits don't
+include that cost.
 
 ### Task policy
 
@@ -2394,7 +2446,20 @@ after the old one ends (`run_service/start.py`).
   If the last try times out, the workflow takes the same run up again.
 - **Sent back:** run and review numbers continue, but fix counts restart. If its pull request has merged, the task
   closes. An open one goes back to review or merge. Otherwise, or if its author candidate no longer exists, a new run
-  starts. A start-over closes an open pull request, deletes its branch and starts a new run.
+  starts. A start-over closes an open pull request, deletes its branch and starts a new run. An open pull request
+  whose last review passed at its head keeps that verdict, and only its checks run again: its status is
+  `back_to_checks`. `back_to_review` is for a resume that reviews. The Task Manager's Review and FixAgain send-backs
+  say which happens, from `Facts.review_stands`, which uses the same rule.
+- **Sent back with a higher floor:** a task with an open pull request whose floor is now above the tier its work was
+  routed at has its fix runs made by a pair routed at the floor. This happens after `fix_again`, or after a person's
+  Retry with a stronger model. `resume_state` reads `author_tier` and the router's tiers in order
+  (`routing.tier_names`). `RunTask._fix_author` asks the router the run loop asks, and records the route. The loop's
+  fix runs take its first candidate and its thinking level. When routing gives nothing above that tier (a ceiling
+  below the floor, no candidate, no key), the pair that wrote it goes on, and the task never fails for it. The status
+  that sends it back (`back_to_review` or `back_to_checks`) says which, in the facts `fixes` (`stronger` or `same`)
+  and `fixer`, worded by `said.FIXES_BY`. A failed route logs under its own mark: `setup` with
+  `fix_at: config:tiers`, `outside` or `defect`. A pinned task runs its pin. Behind
+  `workflow.patched("resumed-fixes-at-floor")`.
 - **Sent back after a failure that was not the work's:** the send-back reads whose the failure was before it clears
   it (`failures.goes_on`): Muxxy's own, such as `run_system_down`, or an outside system's that came back. A task
   with no pull request then gets the resume value `go_on` (`tasks/store.py` `retried_from`), from the Task
@@ -2592,7 +2657,8 @@ the details.
 
 A **head** is the newest commit on a pull request's branch. Each round brings in the base and waits for the head's
 checks before a review. Conflicts, failed checks and blocking findings go to a fix. The candidate that wrote the pull
-request makes the fix, in a new clone.
+request makes the fix, in a new clone, unless a sent-back task's floor is above its tier ([Restarts and
+send-backs](#restarts-and-send-backs)).
 
 - **Checks:** once every check on the head has completed, `wait_checks` asks `failures.of_check` about each one that
   did not pass (the table below). Only a failure that is the work's gets a fix run. If no checks appear within five
@@ -2605,7 +2671,34 @@ request makes the fix, in a new clone.
   (`supervisor.remedy.finding`), and a check that failed again goes straight to a fix on later commits. Muxxy starts
   a stopped check again once at each commit, as `start_checks`, with the commit in its finding. A person's retry
   gives it a fresh start. Neither uses up the other. `remedies.rerun_checks` turns both on and off. While GitHub
-  Actions is down Muxxy runs nothing again. After a start or a re-run the wait goes on for the new result.
+  Actions is down Muxxy runs nothing again. After a start or a re-run the wait goes on for the new result. A fix
+  round asked only for failed checks that changes nothing asks the next wait to run those checks once more at the
+  same head (`ChecksRequest.again`), even when their re-run for the task is used. That re-run's row says why
+  (`checks_again.UNCHANGED`), and its finding names the head and `once_more`, so a later wait at that head runs
+  them no more. One `said.py` kind words each run of checks again, through `said.remedy_words`:
+  `checks_started`, `checks_rerun` or `checks_once_more`, and `base_checks_rerun` or `base_checks_started` for the
+  default branch. Its because, did and next come from the kind, and the commit stays in the ledger's finding. Its
+  `remedy_applied` event is v2, which names the checks it ran again (`checks`). The Task Manager's own remedies
+  record v1.
+- **Restarting the checks:** GitHub re-runs a workflow run with the workflow files it started with. So before it
+  runs anything again, the wait asks a question: does the base have a workflow change the branch lacks
+  (`checks_again.workflows_behind`)? It reads the base's newest commit that changed `.github/workflows`, and its
+  newest that changed `.github/actions` (`CodeHost.workflow_commits`). It checks each against the commit the head
+  stands on. When the answer is yes, the wait closes and reopens the pull request in place of the re-run
+  (`checks_again.restart`). Its checks then start from the base's files. A reopen runs again only the workflows a
+  pull request event starts (`checks_again.reopen_starts`). So the restart is for those checks: each failed one's
+  re-run for the task and each stopped one's start at that commit. The wait re-runs the other checks, such as a push
+  run's, in the same step. Its ledger row is a `restart_checks` row with the head in its finding, and the wait never
+  restarts twice at one head. The row also names the base's workflow commits the restart ran with
+  (`checks_again.workflow_key`). The one exception is a check stopped at a time limit that is too low, after its start
+  at that head: when the base has workflow commits the head's restarts did not run with, such as a raised limit, the
+  wait restarts it once more for them (`activities._restart`, `for_limit`). The Task Manager and the Restart checks
+  button count the same rows. The task's timeline says why. After a restart the wait goes on as after a re-run. Until GitHub makes the new runs, the old results are
+  all the commit shows. Then the adapter leaves the old runs out (Which checks stand). A workflow whose
+  `pull_request` trigger lists types without `reopened` starts no new run, so its old result stands.
+  `remedies.restart_checks` turns it off. When the question cannot be answered, the wait logs a warning and re-runs
+  the failed jobs. The restart's words come from the `checks_restarted` kind, which names the failed and stopped
+  checks and the base.
 - **Whose a check is:** the wait gives `of_check` how the check ended and why it stopped, and whether the base fails it
   too (`base_failures`), GitHub Actions is down (`outside.health`) or a newer commit holds it. A newer commit holds it
   when GitHub says a newer run replaced it, or when the pull request's head has moved (`ChecksRequest.pr_url`). When
@@ -2619,12 +2712,13 @@ request makes the fix, in a new clone.
   | The check | Whose | Next step | Cause when the loop ends |
   |---|---|---|---|
   | Failed, and the base fails it too | the base's | base repair has it | none |
-  | Failed, its one re-run for the task left | not known | re-run it once | none |
+  | Failed, to run once more after a fix that changed nothing, while GitHub Actions is down | GitHub Actions' | the task waits for Actions | `checks_stopped_outside` |
+  | Failed, its one re-run for the task left, or to run once more after a fix that changed nothing | not known | re-run it once | none |
   | Failed, its re-run used or refused | the work's | a fix run, with the log | none |
   | Stopped, and a newer commit holds it | nobody's | nothing starts | none |
   | Stopped while GitHub Actions is down | GitHub Actions' | the task waits for Actions | `checks_stopped_outside` |
   | Stopped, not yet started again at this commit | not known | start it again | none |
-  | Stopped again at a time limit under twice its usual time | a setting's | a person raises the limit | `check_limit_low` |
+  | Stopped again at a time limit under twice its usual time | the repo's | the task waits for the repo's limit | `check_limit_low` |
   | Stopped again at twice its usual time or more | the work's | a fix run, told the limit, the usual time and the step | none |
   | Stopped again at its time limit, with no usual time or no limit | not known | Muxxy asks a person | `check_limit_unknown` |
   | Stopped again for another reason | the code host's | Muxxy asks a person, with its reason | `check_stopped` |
@@ -2650,10 +2744,16 @@ request makes the fix, in a new clone.
   `none`) takes its lists from it: `failed` names only checks that ended failed, and `stopped` names the rest. A
   failure comes first, then a stop, then a missing required check. The wait before a review, the wait after a
   merge, base repair, `base_failures`, the Task Manager, a merge GitHub refused and the goal sweep all read it.
-- **Fix prompts:** a fix run's prompt (`fix-v5`) lists the pull request's earlier rounds: what each asked for and
-  what its fix run said it changed (`run_service/earlier_rounds.py`). It keeps those changes. A start over's first
-  run (`repo-task-v7`) is told what ended the last try: the last review's findings, and the files a security review
-  refused, which it leaves unchanged unless the task needs them. Both blocks are data between random markers.
+- **Fix prompts:** a fix run's prompt (`fix-v5`) lists the pull request's earlier rounds since it opened, in order
+  (`run_service/earlier_rounds.py`). A round is a review that asked for changes, with its findings, or a set of
+  failed checks, by name (`earlier-rounds-checks`). Each round comes with what its fix run said, marked when the run
+  changed nothing (`earlier-rounds-changed-nothing`). A round's answer is the first fix summary after it, before the
+  next round and before the task goes back to the queue. Every fix run reads them, the first fix run after a
+  send-back included, keeping the newest within 8,000 characters. It keeps the earlier rounds' changes. A fix run
+  that changes nothing for a request says why in its summary. For a failed check, it names the check and what
+  outside the change makes it fail. A start over's first run (`repo-task-v7`) is told what ended the last try: the
+  last review's findings, and the files a security review refused, which it leaves unchanged unless the task needs
+  them. Both blocks are data between random markers.
 - **Check logs:** for a failed check that a GitHub Actions job ran, a fix run's prompt holds that job's log up to
   its last error line, cut to 4,000 characters, for at most five checks (`GitHub.failed_job_log`,
   `activities._failed_checks`). The log is data between markers. A check with no log keeps its summary. One with
@@ -2686,17 +2786,29 @@ request makes the fix, in a new clone.
   checks, from its kept read (`planner/branch_checks.py`). It narrows each acceptance check to what its task changes.
   It never writes the whole suite of a repo with checks of its own (`plan-goal-v2`).
 - **Status:** the task's status says each step as it starts: waiting for checks, review N running, or fixing what
-  failed or what a review found.
+  failed or what a review found. A sent-back task's "open again" status says when a stronger model makes its fixes,
+  or when the model that wrote it keeps making them.
 - **Reviewers:** they're tried in order, leaving out any missing profile and the model of every run that committed
   to the branch since its last start, on any provider: the author's, and a stronger model's fix after `fix_again`.
   When that leaves no reviewer, a fix's author may review; the first author never does. They
-  have no edit tools. If no code-host check passed, they run the acceptance checks.
+  have no edit tools. If no code-host check passed, they run the acceptance checks. The loop's own fix author counts
+  from the loop's start, since the loop reads its reviewers once. `RunTask._review_policy` is the one call of
+  `review_policy`, which takes the writer and, when it differs, the fix author.
 - **Findings:** one blocks only if main would be worse with the unfixed pull request than without it. Findings without
   `blocking: false` block. A new finding on unchanged code usually becomes a follow-up. `follow_ups` in
   `run_service/activities.py` has the exceptions. A round with only follow-ups is clean.
 - **Fix limits:** conflict fixes and other fixes each have `max_rounds`. If a needed fix has no rounds left, doesn't
   finish or changes nothing, the task ends `review_unresolved`. It also ends this way if no reviewer gives a verdict,
-  its budget hold ends, or an activity fails after its retries. The pull request stays open.
+  its budget hold ends, or an activity fails after its retries. The pull request stays open. A fix that changes
+  nothing records what it was asked to fix (`fix_changed_nothing`, its `asked` fact).
+- **A fix for checks that changes nothing:** a fix round asked only for failed checks has usually found that they
+  fail for a reason outside the change. So the loop runs those checks once more at the same head (Running a check
+  again), behind the `fix-changed-nothing-checks-again` patch, and their result decides. Passed: the review runs.
+  Stopped: the stop goes to its owner, as any stop does. Failed again: the task ends `review_unresolved` with the
+  cause `checks_still_fail`, whose facts name the round and the checks. The merge commit's own fix is not part of
+  this. Each fix round's summary, the fix run's answer, goes into the pull request's description under its own
+  heading and is recorded as `pull_request_summary`. Its second version says whether the round changed anything
+  (`changed`). The Repos page's activity counts only a round that did.
 - **Ready to merge:** the task ends `ready` if it has no goal, `auto_merge` is off or GitHub refuses the merge. If no
   reviewer is available, it ends `ready` and unreviewed. Only an operator can merge it.
 - **Merge reasons:** the reason names the pull request by its number and says what happens next. It never holds a
@@ -2765,7 +2877,12 @@ Failures already on the base shouldn't count against a pull request. Muxxy finds
   Manager's read of a parked pull request, and the goal sweep's record of one (`planner/sweep.py`). The last three
   read `state_of`, which also says `stopped` when every failure is the base's and a check stopped beside them. Each records
   the base's failures beside the change's, as `inherited` on `pull_request_checks` and `merge_checks`. The
-  console's Checks tab still shows each check as the code host reports it.
+  console's Checks tab reads each check's `ended` and the server's `said` for a stop (`said.stopped_line`). Its
+  route (`GET /v1/pulls/{task_id}/checks`) sums the checks with `code_hosts.checks_state` and judges the base's
+  failures with `base_failures.state_with`. Its `state` is `stopped` when no check failed and one stopped. It lists
+  `stopped` apart from `failed`, and says `failed` at once for a failure of the change, while other checks still
+  run. It keeps `conclusion` only for console pages loaded before the change. `tests/test_check_endings.py` fails a
+  file in `console/src` that reads a conclusion.
 - **A check that stopped:** only a failed check counts against a change, in `base_failures` and in the base's health
   before a merge. A stop is no failure of the base's code. Base repair asks `of_check` about it, as the wait before a
   review does (the table in Review loop). A stop GitHub says a newer run replaced is left to that run when it is on
@@ -2797,9 +2914,28 @@ Failures already on the base shouldn't count against a pull request. Muxxy finds
   (`planner/base_fix.py`).
 - **A stop that is not the code's:** when every check that did not pass stopped where the code is not to blame (a
   lost runner, a cancel, a time limit under twice the usual time, a limit Muxxy cannot judge), no fix starts at any
-  level. The goal's operator is asked, with running the checks again first. The sentence says which check stopped,
+  level. A time limit under twice the usual time is the repo's limit, listed apart (A check's time limit that is too
+  low): the base's own need leaves it out, and a base with nothing else is not asked about. For the rest the goal's
+  operator is asked, with running the checks again first. The sentence says which check stopped,
   how often and why, in GitHub's words when it gave some (`actions.base_said`). It offers a fix task only beside a
-  failure of the code, and so does an operator's rerun that GitHub refuses (`base_repair.rerun`).
+  failure of the code, and so does an operator's rerun that GitHub refuses (`base_repair.rerun`). The failing
+  default branch's need serves `fixable` (`actions._host_facts`). Its Fix it button shows only when it is true, and
+  the palette's first command for the need follows. With `fixable` false, the need reads "Rerun the default branch's
+  checks".
+- **A check's time limit that is too low:** it is the repo's limit, so one need lists it for the repo, however many
+  tasks wait on it (`planner/check_limits.py`). `check_limits.of_repos` works it out from records, with no table of
+  its own: the open tasks of goals the reader may see whose loop ended `check_limit_low`, and the base's repair rows
+  that still fail on one. The same check at the same limit is one line. The need goes under the goal of the task that
+  waited longest, among goals whose needs are listed, else under the goal that holds the base's repair. Its sentence
+  names the repo, each check, its limit and usual time, and how many tasks wait (`said.limit_too_low`, the one
+  wording, which the task's card, its Task Manager's wait and the issue also use). Every level of autonomy lists it.
+  Its button, Raise the time limit (`POST /v1/goals/{id}/check-limit`), files one issue in the goal's tracker
+  (`planner/goal_issue.py`, as a base fix does), once for the repo, check and limit (`filings.once`), with no goal in
+  its filing key. Its acceptance checks are commands that find the job that runs each check in `.github/workflows`
+  and pass once its `timeout-minutes` is at least twice the usual time. Its change to the workflow file is approved
+  as any other workflow change is. While the issue is open under a goal that has not ended, no need lists that limit,
+  and each waiting task's wait names the issue (Who acts on a task). The `check_limit_raise_started` event says it
+  started.
 - **If a code-host fix fails:** Chill and Standard ask the operator. Assertive and YOLO try once more on the strongest
   tier, for a failure of the code only, then report the failure. No more fixes for it start unasked. If the tracker
   refuses the first fix for good, every level asks. If the tracker did not answer, nobody is asked and the next sweep
@@ -2838,7 +2974,8 @@ skipped, the task doesn't say that its change is live.
 The **deploy check** is the merge commit's check that says a change is live. A repo's registry entry names it as
 `deploy_check`, and a user may set their own for a repo (`overrides.py`). With none named, it is the one check whose
 name contains "deploy". When two checks match, there is none (`repos.found_deploy_check`). Once it ends, the last
-step of the task's path reads "Live" or "The deploy failed" (`activities._live`, `console/src/features/tasks/path.ts`).
+step of the task's path reads "Live", "The deploy failed" or, when the deploy check stopped, "The deploy stopped"
+(`activities._live`, `console/src/features/tasks/path.ts`).
 
 The **shipped version** is the release a merge shipped in. This repo's deploy publishes `v<version>` as a release in
 its last step. Every five minutes the planner looks at each merge whose checks were recorded in the last 24 hours and
@@ -3188,7 +3325,20 @@ permission, or a stop of the task's own. It also names the diagnosis `supervisor
 the cause ([What is tried, in order](#what-is-tried-in-order)). `failures.of` reads
 a task by its cause. `failures.from_words` reads a record with no cause in the table by its words: one from before
 causes, one the earlier code writes during a deploy, or a code host's error, whose words say whether the host refused or
-was down. A reason no rule reads goes to a model once (`supervisor/diagnose.py`).
+was down. Only such a record goes to a model, once (`supervisor/diagnose.py`).
+
+Every kind a run ends with is in one of three places in `supervisor/failures.py`. A stop that means the same for every
+record is a row of `CAUSES`. A stop that says where a run stopped, while the real cause differs from record to record,
+is in `RECORDS_CAUSE` and records that cause as its `cause` fact: a fix or review run that did not finish or gave no
+verdict records how its last run stopped: its end reason, its error's type, `spend_limit_used` when it got no grant,
+or `goal_budget_ended` when its goal had no budget left and the hold for more ended. A review or security review run
+is not the task's own work. An end that would speak of the work, such as a turn or time limit, a full disk or a reply
+cut off, and a run that finished with no verdict, record the reviewer's own cause instead (`failures.reviewer_cause`:
+`reviewer_limit`, `reviewer_disk_limit`, `reviewer_cut_off`, `reviewer_no_verdict`). Muxxy reviews again for each,
+and never splits the issue or asks for it to be edited. A fix after a merge that did not merge records the cause its own review loop ended on, unless a check stopped
+there. An ending that is no stop (parked as ready, closed or canceled) is in `NOT_STOPS`. A conflict its fix runs did
+not resolve records `clean_conflict_no_round` when it kept a clean review from merging. `tests/supervisor/test_every_ending.py`
+reads the run workflow and fails a kind in none of the three places or in two.
 
 **Holds.** The sweep records what holds an issue as `held_kind` on its link, beside the reason it writes for people:
 `failures.HOLDS` names each kind. A split records `split`, and a plan that splits an issue records `by_plan`.
@@ -3249,6 +3399,8 @@ taken-over task in every goal when its pull request merged or closed while the t
   and starts fresh from it, as after an operator's Retry of a task whose pull request a person closed.
 - The end must be `pulls.SETTLES` (5 minutes) old. A merge must not be Muxxy's own. Muxxy's run records its merge
   as `pull_request_merged` with source `run`, and goes on to the merge commit's checks.
+- A restart of the checks closes the pull request for a moment. So before the supervisor ends a queued or running
+  task, it reads the pull request again and acts only on what that read shows.
 - `end_at_pull_request` ends a queued task the scheduler hasn't started at once, as the sweep ends a task
   (`pulls.end_of`): `closed` when it merged, `canceled` when it closed without merging. The sweep reads that reason
   and leaves such a task alone.
@@ -3265,7 +3417,7 @@ third-party app's check:
 - `checks_missing_waiting`: Actions is up. The supervisor waits `MH_CHECKS_MISSING_SECONDS` (600) for the checks to
   start. The wait starts again after an outage or a restart.
 - `checks_missing`: still missing after that. `restart_checks` closes and reopens the pull request, once per head
-  commit.
+  commit. A restart the run's wait or a person made at that head counts (`checks_again.restarted_at`).
 - `checks_missing_restarted`: still missing after the restart and another wait. The ask names the missing checks and
   offers Restart checks. A goal that asks nobody sets the task aside.
 
@@ -3273,20 +3425,92 @@ third-party app's check:
 
 - `checks_stopped_outside` waits for `github_actions`. Once Actions is back, `retry_after_outside_review` sends the
   task back to its review.
-- The rules decide `check_stopped`, `check_limit_unknown` and `check_limit_low` from the cause, before any rule about
-  a review's findings: a conflict, `fix_again` or a start-over. Muxxy asks a person at every level and sends no model.
-  The decision's situation and kind are the cause, and its ask is the cause's next step in `said.py`, so the run's
-  record and the decision say one sentence. Each says what stopped, and offers Retry, which starts the checks again
-  and goes on to the review, then the pull request and Cancel. For a low limit the ask is to raise the check's time
-  limit in the repo's workflow file, then retry. `failures.check_stop` says which of these causes stopped a task, for
-  the needs list, the plan board, the issue's tracker and the Task Manager.
+- The rules decide `check_stopped` and `check_limit_unknown` from the cause, before any rule about a review's
+  findings: a conflict, `fix_again` or a start-over. Muxxy asks a person at every level and sends no model. The
+  decision's situation and kind are the cause, and its ask is the cause's next step in `said.py`, so the run's record
+  and the decision say one sentence. Each says what stopped, and offers Retry, which starts the checks again and goes
+  on to the review, then the pull request and Cancel. `failures.check_stop` says which of these causes stopped a task,
+  for the needs list, the plan board, the issue's tracker and the Task Manager.
+- `check_limit_low` is the repo's limit, so nobody is asked about the task, at any level (`rules._limit_low`). The
+  planner holds it, and its wait says what it waits for: the repo's limit (`check_limit_low`), or the open issue that
+  raises it (`check_limit_raising`). The task's card still offers Retry (`explain._check_stop`). Once the default branch has workflow commits the pull request does not stand on
+  and its checks have not run with, `check_limit_raised` sends it back with `review`, once for those commits: the
+  ledger keeps them as the send-back's finding, and the send-back is none of the task's tries. The Task Manager asks
+  `checks_again.workflows_behind` only when the default branch's newest commit or the pull request's head moved
+  since its last answer for the task, and reads the branch's workflow commits once a pass for all its tasks. With no
+  review standing at the head, the loop brings the base in, and the check runs at the new head. With one standing,
+  the wait restarts the check at the same head (Restarting the checks). A check that stops again at a limit still too
+  low waits again. So does one the wait did not restart: the Restart a pull request's checks setting is off, a
+  reopen starts none of its stopped checks, or the code host did not answer. It then waits at that head, sent back
+  once for those commits already, until a new commit on its branch, such as the base brought in, and a person's
+  Retry run its checks again: a Retry at the same head, while the review stands, starts the old run again. A goal on
+  Chill is asked before the send-back, as before every move the Task Manager makes.
+
+**A review loop that stopped on any other cause.** `failures.review_stop` says why a task's review loop stopped, and
+`failures.findings_left` whether a review's findings still stand. They stand only for a cause a fix round for findings
+records (`failures.FINDINGS`: its fix rounds were used, a security finding had no round left, a fix changed nothing),
+for a fix run that ran out of room, filled its disk or had its reply cut off (`WORK_ENDS`), and for a record whose
+cause the table lacks, read as every record was before causes. The Task Manager (`rules._parked`), the needs list
+(`actions.after_failure`), the issue's tracker (`tracker_progress`) and the plan board (`board.says`) read these two
+functions. Only a loop with findings standing is said to have findings, or is offered more fix rounds, a start-over for
+them or Merge as it is. The Task Manager decides in this order:
+
+- A problem outside the task, or a review run that gave no verdict for a reason of its own: the task goes back to
+  review with the retry waits (`review_stopped`, `review_no_verdict_again`), whatever step it stopped at and however
+  long ago. A stop read by its words, and one whose review passed at the pull request's current commit, go back only
+  within a day, as before.
+- A check that stopped: as above.
+- A review that passed at the pull request's current commit (`review_clean_conflict`): Merge is the step most likely
+  to finish it, whatever stopped the loop after, and a start-over or a split would drop work that passed. While the
+  task has tries, the Task Manager merges it or sends it back to review, except for a cause only a person lifts: a
+  conflict's fix run or a merge's security review would need a model the task cannot pay for. Otherwise a person is
+  asked for the merge, and the ask says what stopped the loop. A person's Merge starts a new count of what the task
+  spends.
+- A cause only a person lifts (`failures.PERSON_LIFTS`: the task's spend limit or its goal's budget was used, or a
+  setting is wrong): a person is asked, and Muxxy starts no run at any level. A new run would stop the same way.
+- A conflict: a fix run resolves it, whatever the code host says now when the fix runs did not resolve it before
+  (`conflict_unresolved`).
+- Findings standing: more fix rounds on a stronger model, then a start-over, then a person.
+- Checks that still fail after a fix that changed nothing (`checks_still_fail`): more fix rounds on a stronger model
+  once (`checks_still_fail_fix_again`), then a person, asked in `checks_still_fail_ask`. The ask names the checks,
+  says the fix changed nothing and says the fix run's answer is in the pull request's description. Its moves are a
+  stronger model while one has not tried, then the pull request, Retry and Merge as it is. Nothing starts the task
+  over at any level (`failures.KEEPS_WORK`). At Assertive and YOLO it is then set aside. Muxxy presses no Retry of
+  its own: its send-back runs no check again, so the cause holds (`moves.holds`).
+- Anything else, and a problem outside the task with no tries left: a person, asked in `review_ended_by_cause`.
+
+That ask says the cause in the words the task's card shows, and offers first the move that lifts it: Retry when a new
+review can pass, then Start over and Cancel. At Assertive it is set aside. At YOLO Muxxy takes Retry itself while the
+task has tries and its cause does not hold. A review that never ran, because the task's spend limit or the goal's
+budget was used, says it did not run and why. One that ran says it gave no verdict. The board labels the issue
+"Review stopped", and the tracker posts the cause's sentence once.
+
+The task's standing says when the Task Manager found its review passed, in the ask, its own step or the ask set aside
+(`standing.review_passed`, read by `failures.review_passed`). Every reader then asks for the merge: the needs list
+offers Merge, the board labels the issue "Review passed", and the task's card and the tracker say what stopped the
+loop and that the review passed. The standing also serves `review_conflicts`: whether the Task Manager found the
+pull request conflicting with its base. The card speaks of a conflict only then (`explain.CLEAN_CONFLICT`, else
+`CLEAN_UNMERGED`).
+
+**A failed task.** `rules._failed` decides a failed task from its recorded cause first, as `rules._parked` decides a
+stopped review loop. What only a person gives, a change its run needs and an outside system that is back come
+before it, as above. Then `failures.stronger_serves` says whether a stronger model may serve the cause, and the
+Task Manager decides in this order:
+
+- `check_limit_low`: the planner holds it (`rules._limit_low`), as for a review loop.
+- A cause that is not the work's and is no wait: the `failed` ask at once (`_failed_ask`), with the move that lifts
+  it first. At Assertive Muxxy sets it aside. At YOLO Muxxy presses no person's step.
+- A wait for an outside system: the task waits while that system is down, and Muxxy retries it once it is back, with
+  no stronger model.
+- The work's own causes, and a record whose cause the table lacks: a stronger model once, then the planner's split
+  for a task too large for one run, then a person.
 
 Every operator's situation offers a move, a button that does the whole step, unless the task's page holds the control
 (`rules.ON_THE_PAGE`). No ask tells a person to open something.
 
 The Restart checks move is `POST /v1/tasks/{id}/restart-checks` (`planner/restart_checks_api.py`). The planner
-closes and reopens the pull request, records `pull_request_checks_restarted`, and notes the restart where the
-supervisor keeps its own. The edge sends this one task path to the planner, which holds the code host's access. It
+closes and reopens the pull request and writes its ledger row through `checks_again.restart`, the function the run's
+wait uses, then records `pull_request_checks_restarted`. The edge sends this one task path to the planner, which holds the code host's access. It
 answers 409 when the task has no open pull request, and while GitHub Actions is down.
 
 **Only a person decides:**
@@ -3379,13 +3603,13 @@ paths it touches say nothing. So the test is whether the default branch moved:
 | `merge` | Make an allowed merge, fixing conflicts first | `drives`; `clean` doesn't use one |
 | `review` | Review again | `drives` |
 | `retry` | Retry a system failure, going on from its kept work | `drives` or `restart_retries` |
-| `retry_stronger`, `fix_again` | Retry, or fix findings, on the complex tier | Policy and `drives` |
+| `retry_stronger`, `fix_again` | Retry a failure that is the work's, or fix findings or checks that still fail, with runs routed to the complex tier | Policy and `drives` |
 | `start_over` | After a swept goal's unresolved review or conflict, close the pull request, delete its branch and restart | Policy, per task |
 | `raise_limit`, `end_hold` | Raise a limit, or end a hold | Budget holds |
 | `auto_split` | Split an issue that's too large | Policy, per issue; failures count |
-| `rerun_checks` | Rerun failed jobs; on the base, newest commit only, so old code isn't deployed | Policy, by run attempts |
-| `start_checks` | Start a pull request's stopped checks again | Once per commit; `rerun_checks` turns it off |
-| `restart_checks` | Close and reopen a pull request whose required checks never started | Policy, per head commit |
+| `rerun_checks` | Run a failed check again. A pull request's runs once per task, and again after a person retries it. The base's runs on its newest commit only, so old code isn't deployed | Once per task; on the base, policy, by run attempts. 0 turns it and `start_checks` off |
+| `start_checks` | Start a stopped check again | Once per commit; `rerun_checks` at 0 turns it off |
+| `restart_checks` | Close and reopen a pull request whose required checks never started, or whose base has a workflow change its branch lacks | Policy, per head commit |
 
 **Stuck tasks.** The Task Manager logs a stuck task once (`supervisor/stops.py`): one it sets aside, or one it
 hands to a person in a stuck situation. The line's template holds the situation it stopped in. A stop is the task's
@@ -4015,6 +4239,12 @@ component takes `GoalTabProps`: the goal and what the page has read about it.
   what Muxxy is doing now, from the task's status. Earlier tries are closed. The diagram is a second view.
 - **Task timeline:** each kind of box has its own icon and color (`tasks/kinds.ts`). Teal, red, yellow and gray show how
   a step went, and blue marks Now. No kind uses them.
+- **Task path:** both views take their steps from `tasks/path.ts`. A run of checks again by the wait or the base's
+  repair is a step of its own, in the remedy's words. A stopped check that ends the review loop is one plain step,
+  titled by the status event's `summary`, with the served sentence once. A newer commit's checks taking over reads
+  "A newer commit's checks took over". A send-back for review reads "Sent back for its review" when a review
+  followed, and "Sent back for its checks" when none did. The card's summary heads a stopped review loop's failure
+  box (`TaskFailure.tsx`).
 - **Planning task:** its steps show what the run did: reading the repository, each task it drafted, the summary and
   gaps. Then come the planner's sizing, writing pass and saved plan, whose events name the planning task. Its board
   has a card for each drafted task, with its size and its words after the writing pass (`tasks/PlanningBoard.tsx`).
@@ -4434,6 +4664,7 @@ name used more than once in the code has its module beside it.
 |---|---|---|
 | `Answered` | none (dataclass) | Returns an Overview answer, its suggested steps and cost. |
 | `Cache` | none | Briefly keeps the last successful reading of goal costs. |
+| `Check` (`planner/check_limits.py`) | none (dataclass) | Names a check whose time limit is too low, with its limit and its usual time. |
 | `Draft` | none (dataclass) | Suggests a goal from issues that share a label. |
 | `GoalsClient` | none | Calls the planner's goal endpoints. |
 | `Known` | none (dataclass) | Gives the enrichment model what is known about a goal. |
@@ -4458,6 +4689,7 @@ name used more than once in the code has its module beside it.
 | `SweepResult` | none (dataclass) | Reports what a sweep did with a goal's issues and tasks. |
 | `Title` | none (dataclass) | Returns a model-written goal title and its cost. |
 | `Told` | none (dataclass) | Describes the status and comment to send to an issue. |
+| `TooLow` | none (dataclass) | A repo's time limits that are too low: each check once, the tasks that wait on them, the goal its need is under and the open issue that raises each. |
 | `Tool` | none (dataclass) | Names one thing Muxxy can find out in a conversation: its schema and what answers a call. |
 | `Who` | none (dataclass) | Identifies an issue's assignee and where the name came from. |
 | `Written` (`planner/overview.py`) | none (dataclass) | Returns an Overview report and its cost. |
@@ -4559,7 +4791,7 @@ name used more than once in the code has its module beside it.
 | `Context` (`supervisor/remedies/__init__.py`) | none (dataclass) | Gives a remedy the task, decision and supervisor's clients. |
 | `EndAtPullRequest` | `Remedy` | Ends a task with no running workflow to match its merged or closed pull request. |
 | `EndHold` | `Remedy` | Ends a budget hold when no allowed raise can lift it. |
-| `FixAgain` | `Stronger` | Repeats the review loop, with fixes on the complex tier. |
+| `FixAgain` | `Stronger` | Repeats the review loop, with its fix runs routed to the complex tier and its first fix run told the earlier rounds. |
 | `Merge` | `Drive` | Sends a task back to merge its pull request. |
 | `Outcome` (`supervisor/remedies/__init__.py`) | none (dataclass) | Reports what a remedy did and what comes next. |
 | `RaiseLimit` | `Remedy` | Raises a held task's spend limit within its bounds. `will_raise` is the one rule for whether it will, and `for_page` serves it. |

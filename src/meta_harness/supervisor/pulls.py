@@ -11,8 +11,10 @@ from meta_harness import code_hosts, errors
 MERGED_REASON = "its pull request merged"
 CLOSED_REASON = "its pull request was closed without merging"
 # How old the end of a held pull request must be before the Task Manager acts on it. Muxxy's own merge is known by an
-# event that may still be on its way (supervisor/loop.py _merged_it), and the Task Manager's restart of a pull
-# request's checks closes it for a moment before it reopens it.
+# event that may still be on its way (supervisor/loop.py _merged_it), and a restart of a pull request's checks closes
+# it for a moment before it reopens it: the Task Manager's, a person's or the run's wait for its checks
+# (run_service/checks_again.py restart). A queued or running task's end is read again before the Task Manager acts on
+# it, so a read kept from that moment never stops its run (supervisor/loop.py _facts).
 SETTLES = timedelta(minutes=5)
 # How the Task Manager's cancel of a task's run starts its reason when the task's pull request merged or closed
 # outside Muxxy. The run reads the reason (workflow.cancellation_reason) and ends the task as that end, not as

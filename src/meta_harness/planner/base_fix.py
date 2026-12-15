@@ -11,8 +11,9 @@ the repo (docs/technical-design.md):
 The code host's own checks on the base are repaired the same way, once running them again did not help
 (run_service/base_repair.py), but only a failure of the code gets a fix task: the repair row keeps what
 supervisor/failures.py of_check said of each check, and a check that stopped where the code is not to blame (a lost
-runner, a time limit too low, a check canceled by hand) is asked about at every level of autonomy, with running it
-again offered first (planner/actions.py base_said). Merges go on meanwhile. A repair that does not work is
+runner, a check canceled by hand) is asked about at every level of autonomy, with running it again offered first
+(planner/actions.py base_said). A time limit that is too low is the repo's, listed apart with the tasks that wait on
+it, and its own task raises it (planner/check_limits.py). Merges go on meanwhile. A repair that does not work is
 said: when the fix task cannot be started, or ended with the same checks still failing, the goal's operator is
 asked, with both actions. A goal that asks nobody (aside.py) first starts one more fix task, on the strongest
 tier. When that fails too it is reported, with the same actions. A commit that a task merged is that task's to
@@ -36,7 +37,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from meta_harness import db, outbound, outside
-from meta_harness.planner import aside, filings, goal_moves, store, watch
+from meta_harness.planner import aside, check_limits, goal_issue, goal_moves, store, watch
 from meta_harness import said
 from meta_harness.said import capped
 from meta_harness.planner.sweep import goal_tracker
@@ -176,10 +177,11 @@ def asked(goal_id: str) -> list[dict]:
             (goal_id,),
         )
         rows = cur.fetchall()
-    return [row for row in rows if not on_host(row) or _still_fails(row["repo"])]
+    return [row for row in rows if not on_host(row) or still_fails(row["repo"])]
 
 
-def _still_fails(repo: str) -> bool:
+def still_fails(repo: str) -> bool:
+    """Whether the repo's default branch still fails the code host's checks, as its repair last looked."""
     kept = base_repair.current(repo)
     return kept is not None and kept["state"] == base_repair.FAILED
 
@@ -255,13 +257,20 @@ def needs_asking(goal: dict) -> list[dict]:
     """The failing bases the goal's operator is asked about now. A goal that asks nobody reports a repair that
     did not work (not_repaired). One with no fix task is asked about at every level: its fix task cannot be started,
     or every check that fails there stopped where the code is not to blame (for_a_task)."""
-    rows = asked(goal["id"])
+    rows = _findings(asked(goal["id"]))
     return [row for row in rows if not row["ref"]] if aside.asks_nobody(goal) else rows
 
 
 def not_repaired(goal: dict) -> list[dict]:
     """The failing bases a goal that asks nobody goes on with: both its fix tasks ended, and they still fail."""
-    return [row for row in asked(goal["id"]) if row["ref"]] if aside.asks_nobody(goal) else []
+    return [row for row in _findings(asked(goal["id"])) if row["ref"]] if aside.asks_nobody(goal) else []
+
+
+def _findings(rows: list[dict]) -> list[dict]:
+    """The rows with what fails there besides a time limit that is too low, which is the repo's limit, listed apart
+    (planner/check_limits.py): a row with nothing else is not asked about here."""
+    kept = [check_limits.apart(row) for row in rows]
+    return [row for row in kept if row["checks"]]
 
 
 def _take_over(repo: str, held_by: str, goal_id: str) -> None:
@@ -344,48 +353,27 @@ async def start(goal: dict, row: dict, tracker: Any, events: Any, who: str) -> s
     Raises:
         TrackerError: The tracker refused the issue. Nothing is started, and the next sweep tries again.
     """
-    writer = goal_tracker(tracker, goal)
-    # Kept in Muxxy when the goal's tracker carries its own beside it: nobody asked for this in theirs.
-    writer = getattr(writer, "own", None) or writer
-    where = getattr(writer, "scheme", "") or "github"
     # The fix before it, if any, is in the key: a stronger fix, or one the operator asks for, is a filing of its
     # own, and a try cut before the row names this one finds it.
     key = f"base-fix:{goal['id']}:{row['repo'].lower()}:{row['commit_sha']}:{row.get('ref') or ''}"
-    signed = provenance.Provenance(provenance.ISSUE, goal=goal["id"], by=who, filing=filings.mark(key))
-    text = await outbound.for_tracker(body(row), where, outbound.BODY, outbound.FIXED, provenance=signed)
-    headed = await outbound.for_tracker(title(row), where, outbound.TITLE, outbound.FIXED)
-    labels = [goal["label"]] if goal.get("label") else []
-    if labels:
-        await writer.ensure_label(row["repo"], labels[0])
-    made = await filings.once(
-        key,
-        writer,
-        row["repo"],
-        text,
-        lambda: writer.create_issue(row["repo"], headed, text, labels),
-        goal["id"],
-        labels[0] if labels else None,
-    )
+    ref = await goal_issue.file(goal, tracker, row["repo"], key, title(row), body(row), who)
 
     def keep() -> None:
         with db.session(autocommit=True) as conn:
-            store.add_refs(conn, goal["id"], [(made.ref, row["repo"])])
-            # Taken in as it is: a fix for the base is not held for its size or for naming no paths.
-            store.plan_keep(conn, goal["id"], made.ref, row["repo"], [])
             conn.execute(
                 "UPDATE planner.base_fix SET ref = %s, started_at = now(), why = '' WHERE repo = %s",
-                (made.ref, row["repo"].lower()),
+                (ref, row["repo"].lower()),
             )
 
     await asyncio.to_thread(keep)
     events.emit(
         "base_fix_started",
-        {"goal_id": goal["id"], "repo": row["repo"], "commit": row["commit_sha"], "ref": made.ref},
+        {"goal_id": goal["id"], "repo": row["repo"], "commit": row["commit_sha"], "ref": ref},
         actor=who,
         tags={"goal_id": goal["id"]},
     )
-    log.info("goal %s: started %s to fix %s's base at %s", goal["id"], made.ref, row["repo"], row["commit_sha"][:12])
-    return made.ref
+    log.info("goal %s: started %s to fix %s's base at %s", goal["id"], ref, row["repo"], row["commit_sha"][:12])
+    return ref
 
 
 async def look(goal: dict, tracker: Any, events: Any, errors: list[str], tasks: Any = None) -> list[str]:
@@ -445,7 +433,8 @@ async def look(goal: dict, tracker: Any, events: Any, errors: list[str], tasks: 
             continue
         if not for_a_task(row):
             # Every check that fails there stopped where the code is not to blame: no fix task is started. The row
-            # stays with no fix task, so its goal's operator is asked at every level of autonomy (needs_asking).
+            # stays with no fix task, so its goal's operator is asked at every level of autonomy (needs_asking), and
+            # a time limit that is too low is the repo's, raised by a task of its own (planner/check_limits.py).
             continue
         if (await outside.health()).first_down(START_NEEDS) is not None:
             continue  # the tracker or a system its run needs is down: started at the sweep after it is back
@@ -543,9 +532,10 @@ def register(app: FastAPI, operator: Any, load: Any, tracker: Any, events: Any) 
     @app.post("/v1/goals/{goal_id}/base-fix")
     async def start_base_fix(goal_id: str, who: str = Depends(operator)) -> dict:
         """Start the fix task for each failing base this goal's operator was asked about that a task can fix. A base
-        whose every failing check stopped where the code is not to blame gets none (for_a_task)."""
+        whose every failing check stopped where the code is not to blame gets none (for_a_task), and a time limit
+        that is too low has a task of its own (planner/check_limits.py)."""
         goal = load(goal_id)
-        rows = await asyncio.to_thread(asked, goal_id)
+        rows = _findings(await asyncio.to_thread(asked, goal_id))
         if not rows:
             raise errors.NotNow(
                 "no fix is waiting to start for this goal: the fix task was started already, or the default branch "
@@ -555,8 +545,7 @@ def register(app: FastAPI, operator: Any, load: Any, tracker: Any, events: Any) 
         if not rows:
             raise errors.NotNow(
                 "every check that fails on the default branch stopped before it finished, and a change to the code "
-                "cannot fix that. Press Rerun checks, or raise the time limit in the repo's workflow file if the "
-                "limit stopped it"
+                "cannot fix that. Press Rerun checks"
             )
         # A met goal is reopened: its report offers this. A goal with no approved plan is planned first.
         reopening = goal["status"] == "met"
@@ -584,7 +573,7 @@ def register(app: FastAPI, operator: Any, load: Any, tracker: Any, events: Any) 
     async def rerun_base_checks(goal_id: str, who: str = Depends(operator)) -> dict:
         """Run the code host's failed checks again on each failing base this goal's operator was asked about."""
         goal = load(goal_id)
-        rows = [row for row in await asyncio.to_thread(asked, goal_id) if on_host(row)]
+        rows = [row for row in _findings(await asyncio.to_thread(asked, goal_id)) if on_host(row)]
         if not rows:
             raise errors.NotNow(
                 "no failed check is waiting to be rerun for this goal: the checks are being rerun, or they "

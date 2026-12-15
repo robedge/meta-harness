@@ -108,7 +108,7 @@ test("a refused save's reason about a remedy lands on that remedy, named whole",
   expect(reasonTarget("task_policy", {}, "remedies.retry must be a whole number from 0 to 3: how many tries it makes (0 turns it off)")).toBe("retry");
   expect(reasonTarget("task_policy", {}, "remedies.retry_stronger must be a whole number from 0 to 3: how many tries it makes (0 turns it off)")).toBe("retry_stronger");
   expect(reasonTarget("task_policy", {}, "remedies.start_over must be a whole number from 0 to 3: how many tries it makes (0 turns it off)")).toBe("start_over");
-  expect(reasonTarget("task_policy", {}, "remedies.restart_checks must be 0 or 1: the Task Manager restarts a pull request's checks once for each commit, or not at all (0)")).toBe("restart_checks");
+  expect(reasonTarget("task_policy", {}, "remedies.restart_checks must be 0 or 1: Muxxy restarts a pull request's checks once for each commit, or not at all (0)")).toBe("restart_checks");
   expect(reasonTarget("task_policy", {}, "remedies.rerun_checks must be a whole number from 0 to 3: how many tries it makes (0 turns it off)")).toBe("rerun_checks");
   // A name that is no remedy, and the remedies as a whole, have no control: they show above the view.
   expect(reasonTarget("task_policy", {}, "remedies.retry_forever is no remedy; the remedies with tries are retry")).toBeNull();

@@ -162,6 +162,14 @@ def latest_summary(events: list[dict[str, Any]]) -> tuple[str, list[str]]:
     return str(payload.get("summary") or "").strip(), _names(payload.get("gaps"))
 
 
+def latest_needs_repos(events: list[dict[str, Any]]) -> list[str]:
+    """The repos a planning run's last plan_summarized event says the goal's code links to, each once; empty when
+    it named none (linked_repos.py)."""
+    last = max(events, key=lambda e: e["position"], default=None)
+    named = ((last or {}).get("payload") or {}).get("needs_repos")
+    return _names(named) if isinstance(named, list) else []
+
+
 # How many answers a gap may offer, and how long one may be: the plan's page draws each as a button.
 MAX_GAP_OPTIONS = 4
 MAX_OPTION_CHARS = 60

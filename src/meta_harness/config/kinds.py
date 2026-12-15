@@ -303,14 +303,15 @@ REMEDY_TRIES = {
     "auto_split": 1,
     "rerun_checks": 1,
     "start_over": 1,
-    # Closing and reopening a pull request whose required checks never started, once per head commit.
+    # Closing and reopening a pull request to start its checks again, once per head commit: the Task Manager's when
+    # its required checks never started, and the run's wait's when the base has a workflow change its branch lacks.
     "restart_checks": 1,
 }
 # The most tries a remedy's setting may give it.
 MOST_TRIES = 3
 # The remedies the task policy turns on (1) or off (0), with how one runs when on: the rules run it once whatever the
 # number, so a higher one would show tries that never come.
-ON_OR_OFF = {"restart_checks": "the Task Manager restarts a pull request's checks once for each commit"}
+ON_OR_OFF = {"restart_checks": "Muxxy restarts a pull request's checks once for each commit"}
 
 
 # The days the run folder sweep keeps an ended task's run folder when the task policy names none, by policy key

@@ -164,11 +164,11 @@ test("the restart checks switch turns closing and reopening a pull request off a
       <StagedRemedies />
     </MantineProvider>,
   );
-  fireEvent.click(screen.getByRole("switch", { name: "Restart checks that never started" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Restart a pull request's checks" }));
   await waitFor(() => expect(stagedRemedies()).toEqual({ restart_checks: 0 }));
-  expect(screen.getByText("When a pull request's required checks never start, the task waits for you.")).toBeTruthy();
+  expect(screen.getByText("When a pull request's required checks never start, the task waits for you. A check that runs again uses the workflow files it started with.")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("switch", { name: "Restart checks that never started" }));
+  fireEvent.click(screen.getByRole("switch", { name: "Restart a pull request's checks" }));
   await waitFor(() => expect(stagedRemedies()).toEqual({ restart_checks: 1 }));
 });
 
@@ -198,9 +198,9 @@ test("a remedy set in the policy shows as set, and one that is on or off reads a
     </MantineProvider>,
   );
   expect((screen.getByRole("switch", { name: "Retry a failed task" }) as HTMLInputElement).checked).toBe(false);
-  expect((screen.getByRole("switch", { name: "Restart checks that never started" }) as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByRole("switch", { name: "Restart a pull request's checks" }) as HTMLInputElement).checked).toBe(true);
   expect(screen.getByText(/on the complex tier, up to 2 times/)).toBeTruthy();
-  expect(screen.getByText("Off: a pull request that still has review findings after its fix rounds waits for you")).toBeTruthy();
+  expect(screen.getByText("Off: a pull request waits for you when review findings remain after its fixes, or a fix round changed nothing and its checks still fail")).toBeTruthy();
 });
 
 test("a refused save's reason about a remedy shows in that remedy's row", () => {

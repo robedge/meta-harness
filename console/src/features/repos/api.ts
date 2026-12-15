@@ -10,10 +10,15 @@ export interface RepoHealth {
   // True when no setting names the deploy job and Muxxy found it among the default branch's GitHub checks.
   deploy_check_found?: boolean;
   base: {
-    state: "passing" | "failing";
+    // stopped: every check that did not pass stopped before it finished where the code is not to blame, and none
+    // failed. Only failing counts as failing (planner/repo_health.py).
+    state: "passing" | "failing" | "stopped";
     commit: string;
     checks: { command: string; passed: boolean; on: "sandbox" | "code_host" }[];
     failing: string[];
+    // The checks that stopped, apart from those that failed, each with the server's sentence for how. Absent from an
+    // older planner.
+    stopped?: { command: string; said: string }[];
     goal_id: string;
     // The goal whose task ran the failing check, by its title.
     found_by: string;
@@ -29,15 +34,16 @@ export interface RepoHealth {
   tasks: number;
   pulls: number;
   live: { task_id: string; title: string; at: string; deploy_check: string } | null;
-  // The deploy job's run on the default branch's newest commit, whoever merged it: what last went live.
-  deployed?: { check: string; state: "passed" | "failed" | "running"; at: string; url: string; sha: string; title: string } | null;
+  // The deploy job's run on the default branch's newest commit, whoever merged it: what last went live. stopped: it
+  // did not finish, which is no failure of the change it deploys.
+  deployed?: { check: string; state: "passed" | "failed" | "stopped" | "running"; at: string; url: string; sha: string; title: string } | null;
   // How many of its security alerts were filed as issues.
   alerts?: number;
 }
 
 export interface ReposHealth {
   repos: RepoHealth[];
-  // How many repos' base fails its checks.
+  // How many repos' base fails its checks. A base whose checks only stopped is not counted.
   failing: number;
 }
 

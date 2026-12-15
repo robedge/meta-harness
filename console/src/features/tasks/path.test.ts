@@ -301,6 +301,8 @@ test("a merge commit's checks say the change is live, or that the deploy failed,
   expect(mergeChecksTitle({ state: "passed", failed: [] })).toBe("Merge commit's checks passed");
   expect(mergeChecksTitle({ state: "passed", failed: [], deploy_check: "deploy", live: true })).toBe("Live");
   expect(mergeChecksTitle({ state: "failed", failed: ["deploy"], deploy_check: "deploy", live: false })).toBe("The deploy failed");
+  // A deploy that stopped before it finished is no failed one: the base's repair has it (merge_checks v2's stopped).
+  expect(mergeChecksTitle({ state: "passed", failed: [], deploy_check: "deploy", live: false, stopped: [{ name: "deploy", stop: "time_limit" }] })).toBe("The deploy stopped");
   // Another check failed, and the deploy's own word is not known: said as the checks' state.
   expect(mergeChecksTitle({ state: "failed", failed: ["tests"], deploy_check: "deploy" })).toBe("Merge commit's checks failed");
 });
@@ -506,4 +508,148 @@ test("a run's sizing counts only the tasks it drafted, each once", () => {
     ev("issue_sized", { ref: "draft:g-1:api", size: "large", usd_cost: "0.001" }, 5, { actor: "planner" }),
   ]);
   expect(path.at(-1)).toMatchObject({ title: "Sizing the tasks", detail: "1 of 2 tasks sized, 1 too large", end: null });
+});
+
+// --- What happened to a check, in the server's words (VL-16183) ---
+
+const PR = "https://github.com/o/r/pull/257";
+const LIMIT = "The job has exceeded the maximum execution time of 10m0s";
+const WEB_STOP = { name: "Console web app", stop: "time_limit", reason: LIMIT, limit_seconds: 600, usual_seconds: null, step: "Run tests", started: true };
+// The wait's start of a stopped check (run_service/activities.py _record_start), in the words of its said.py kind.
+const STARTED = (more: Partial<MhEvent> = {}) => ev("remedy_applied", {
+  situation: "checks_stopped", remedy: "start_checks", try: 1, of: 1, outcome: "started",
+  because: "Console web app stopped at its 10-minute time limit", did: "Muxxy started it again",
+  next: "If a check stops again, Muxxy tells you, or sends a fix run when the change makes it run too long", checks: ["Console web app"],
+}, 600, more);
+// What the server says when a stopped check ends the review loop (said.py check_limit_unknown), at every voice.
+const STOP_SAID = "Console web app stopped twice at its 10-minute time limit, in the step \"Run tests\", and Muxxy has no usual time to judge the limit by. Retry the task to start the check again and go on to its review, or cancel it.";
+const said = (text: string, kind: string) => ({ text, raw: "", kind, wordings: { "casual.low": text, "balanced.medium": text } });
+const STOPPED_END = (summary: string | null = "A check stopped at its time limit") => [
+  ev("pull_request_checks", { head_sha: "c5", state: "stopped", failed: [], cause: "check_limit_unknown", stopped: [WEB_STOP] }, 600),
+  ev("task_status_changed", { from: "running", to: "review_unresolved", reason: "console web app stopped twice at its 10-minute time limit", reason_kind: "check_limit_unknown", said: said(STOP_SAID, "check_limit_unknown"), cause: null, next: null, summary }),
+];
+
+test("a check Muxxy started again is a step of its own, where it stopped, in the server's words, and the path waits for it", () => {
+  const path = steps([...START(), ...run(1, "task", "complex", 600, "3.50"), ev("pull_request_opened", { pr_url: PR, files: ["a"] }, 5), STARTED()]);
+  const started = path.find((s) => s.title === "Checks started again")!;
+  expect(started).toMatchObject({ kind: "checks", column: 2, tone: "plain", detail: "Console web app stopped at its 10-minute time limit. Muxxy started it again.", url: `${PR}/checks` });
+  expect(started.more).toEqual(["If a check stops again, Muxxy tells you, or sends a fix run when the change makes it run too long."]);
+  expect(path.at(-1)).toMatchObject({ title: "Waiting for the pull request's checks", end: null });
+  // Then they pass, and the review goes on.
+  const passed = steps([...START(), ...run(1, "task", "complex", 600, "3.50"), ev("pull_request_opened", { pr_url: PR, files: ["a"] }, 5), STARTED(), ev("pull_request_checks", { state: "passed", failed: [] }, 300)]);
+  expect(passed.map((s) => s.title).slice(-3)).toEqual(["Pull request #257 opened", "Checks started again", "Checks passed"]);
+  expect(passed.flatMap((s) => s.notes)).toEqual([]);
+});
+
+test("a run of checks again from before its words came from a kind still reads as a step, its commit left out", () => {
+  const old = ev("remedy_applied", { situation: "checks_failed", remedy: "rerun_checks", try: 1, of: 1, outcome: "started", because: "tests, lint failed on 1a2b3c4", did: "re-ran the failed jobs of tests, lint, in case they failed by chance", next: "if they fail again, a fix run takes them on" }, 30);
+  const [step] = steps([old]);
+  expect(step).toMatchObject({ kind: "checks", title: "Checks started again", tone: "plain" });
+  expect(step.detail).not.toContain("1a2b3c4");
+  expect(step.detail).toContain("Re-ran the failed jobs of tests, lint, in case they failed by chance");
+});
+
+test("the Task Manager's own remedies stay a note of what it did, its restart of checks that never started too", () => {
+  const path = steps([...START(), ...run(1, "task", "complex", 600, "3.50"), ev("pull_request_opened", { pr_url: PR, files: ["a"] }, 5),
+    ev("remedy_applied", { situation: "checks_missing", remedy: "restart_checks", try: 1, of: 1, outcome: "started", because: "its checks never started", did: "closed and reopened its pull request", next: "its checks start from nothing" }, 60, { actor: "supervisor" })]);
+  expect(path.some((s) => s.title === "Checks started again")).toBe(false);
+  expect(path.flatMap((s) => s.notes)).toEqual(["Unstuck: closed and reopened its pull request (try 1 of 1). Next: its checks start from nothing"]);
+});
+
+test("a stop that ends the task is one step, titled from its cause, saying the server's sentence once and in the plain tone", () => {
+  const path = steps([...START(), ...run(1, "task", "complex", 600, "3.50"), ev("pull_request_opened", { pr_url: PR, files: ["a"] }, 5), STARTED(), ...STOPPED_END()]);
+  expect(path.map((s) => s.title).slice(-3)).toEqual(["Pull request #257 opened", "Checks started again", "A check stopped at its time limit"]);
+  const stop = path.at(-1)!;
+  expect(stop).toMatchObject({ kind: "parked", column: 2, tone: "plain", end: null, detail: STOP_SAID });
+  expect(path.filter((s) => s.detail.includes("has no usual time"))).toHaveLength(1);
+  expect(path.some((s) => s.title === "Review unresolved" || s.tone === "bad")).toBe(false);
+  // While it is the newest step, it says what the Task Manager's standing says now.
+  expect(withWait(path, { title: "", detail: "", parked: "Muxxy waits for o/r#9, which raises the limit, then runs the check again." }).at(-1)?.detail)
+    .toBe("Muxxy waits for o/r#9, which raises the limit, then runs the check again.");
+  // A status from before it carried a title (v4) is titled by the state of the checks.
+  expect(steps([...START(), ...STOPPED_END(null)]).at(-1)).toMatchObject({ title: "Checks stopped", tone: "plain", detail: STOP_SAID });
+});
+
+test("a stopped check's step names its checks, and one whose status the path never saw stays a checks step", () => {
+  const [step] = steps([ev("pull_request_checks", { head_sha: "c5", state: "stopped", failed: [], cause: "check_stopped", stopped: [WEB_STOP] })]);
+  expect(step).toMatchObject({ kind: "checks", title: "Checks stopped", tone: "plain", detail: "Console web app" });
+});
+
+test("a review loop that stopped with no review's findings is titled from its cause, and one with findings as Review unresolved", () => {
+  const spend = () => ev("task_status_changed", { from: "running", to: "review_unresolved", reason: "the task used its spend limit", said: said("The task used up its spend limit. Retry it with a higher limit.", "review_ended_by_cause"), cause: null, next: null, summary: "The task used up its spend limit" }, 30);
+  expect(steps([...START(), spend()]).at(-1)).toMatchObject({ kind: "parked", title: "The task used up its spend limit" });
+  const findings = () => ev("task_status_changed", { from: "running", to: "review_unresolved", reason: "the review used its 3 fix rounds", cause: null, next: null, summary: null }, 30);
+  expect(steps([...START(), findings()]).at(-1)).toMatchObject({ kind: "parked", title: "Review unresolved", tone: "warn" });
+});
+
+test("checks a newer commit's took over say so, and a state the path does not know shows its bare title", () => {
+  const [replaced] = steps([ev("pull_request_checks", { head_sha: "c5", state: "replaced", failed: [], head: "c6" })]);
+  expect(replaced).toMatchObject({ title: "A newer commit's checks took over", tone: "plain", detail: "" });
+  const [unknown] = steps([ev("pull_request_checks", { head_sha: "c5", state: "frozen", failed: [] })]);
+  expect(unknown).toMatchObject({ title: "Checks", tone: "plain" });
+  // Both versions of the event: v1 had no stops and failed still names the change's own failures.
+  const [v1] = steps([ev("pull_request_checks", { head_sha: "c5", state: "failed", failed: ["tests"] })]);
+  expect(v1).toMatchObject({ title: "Checks failed", tone: "bad", detail: "tests" });
+  expect(mergeChecksTitle({ state: "frozen" })).toBe("Merge commit's checks frozen");
+});
+
+test("a merge commit's check that stopped is said once, on its checks step, in the plain tone", () => {
+  const MERGED = "Pull request #257 merged. Its checks on the default branch passed, apart from checks that stopped before they finished.";
+  const path = steps([
+    ...START(), ev("pull_request_merged", { pr_url: PR, merge_sha: "m1" }, 5),
+    ev("merge_checks", { merge_sha: "m1", state: "passed", failed: [], round: 0, cause: "check_stopped", stopped: [{ name: "deploy", stop: "lost_runner" }] }, 300),
+    ev("task_status_changed", { from: "running", to: "closed", reason: "merged", said: said(MERGED, "merged"), cause: null, next: null, summary: null }),
+  ]);
+  expect(path.map((s) => s.title).slice(-3)).toEqual(["Merged", "Merge commit's checks passed", "Closed"]);
+  expect(path.at(-2)).toMatchObject({ tone: "plain", detail: MERGED });
+  expect(path.at(-1)).toMatchObject({ detail: "", tone: "ok" });
+  // A merge commit's checks from before stops were recorded (v1) read as they did.
+  const v1 = steps([ev("merge_checks", { merge_sha: "m1", state: "failed", failed: ["tests"] }), ev("task_status_changed", { from: "running", to: "closed", reason: "merged" })]);
+  expect(v1.map((s) => [s.title, s.tone, s.detail])).toEqual([["Merge commit's checks failed", "bad", "tests"], ["Closed", "ok", "merged"]]);
+});
+
+test("a send-back for its review says review when a review followed it, and checks when only its checks ran", () => {
+  const sendBack = (why: string) => [
+    ev("task_standing", { owner: "supervisor", situation: "merge_check_stopped", reason: why, said: said("Console web app stopped on pull request #257 after its review. Muxxy runs Console web app again, and keeps the review that passed.", "merge_check_stopped") }, 60, { actor: "supervisor" }),
+    ev("task_status_changed", { from: "ready", to: "queued", reason: "sent back" }, 1, { actor: "supervisor" }),
+    ev("task_driven", { action: "review", why }, 0, { actor: "supervisor" }),
+    ev("task_status_changed", { from: "queued", to: "running" }, 3),
+  ];
+  const checksOnly = steps([...START(), ...OPENED(), ...sendBack("console web app stopped after its review"), ev("pull_request_checks", { state: "passed", failed: [] }, 300)]);
+  const back = checksOnly.find((s) => s.title.startsWith("Sent back"))!;
+  expect(back.title).toBe("Sent back for its checks by the Task Manager");
+  // Why, in the server's sentence for the decision the Task Manager acted on.
+  expect(back.detail).toBe("Console web app stopped on pull request #257 after its review. Muxxy runs Console web app again, and keeps the review that passed.");
+  const reviewedAgain = steps([...START(), ...OPENED(), ...sendBack("its review stopped"), ev("pull_request_checks", { state: "passed", failed: [] }, 300), ...run(4, "review", "review", 50, "0.20"), REVIEWED(2, "clean", 0)]);
+  expect(reviewedAgain.find((s) => s.title.startsWith("Sent back"))!.title).toBe("Sent back for its review by the Task Manager");
+  // A review after a later send-back is that one's, not the first's.
+  const twice = steps([...START(), ...OPENED(), ...sendBack("first"), ev("pull_request_checks", { state: "passed", failed: [] }, 300), ...sendBack("second"), ...run(5, "review", "review", 50, "0.20")]);
+  expect(twice.filter((s) => s.title.startsWith("Sent back")).map((s) => s.title)).toEqual(["Sent back for its checks by the Task Manager", "Sent back for its review by the Task Manager"]);
+});
+
+test("a task that waits for its repo's time limit, and the send-back once the default branch changed, each read as one step", () => {
+  // From tests/supervisor/test_limit_wait.py: the loop ended on a check whose limit is too low, the Task Manager held
+  // it for the repo, then sent it back once a commit raised the limit, and the wait restarted the check with it.
+  const LOW = "Console web app stopped at its 10-minute time limit, and it usually takes 8 minutes, so the limit is too low. Muxxy waits for the repo's time limit to be raised, then runs the check again.";
+  const RAISED = "The default branch changed a workflow file since Console web app stopped at its time limit. Muxxy sends pull request #257 back through its checks, so Console web app runs again with the new file.";
+  const RESTARTED = { situation: "checks_stopped", remedy: "restart_checks", try: 1, of: 1, outcome: "started", because: "Console web app stopped at its 10-minute time limit, and main has workflow changes this branch lacks", did: "Muxxy closed and reopened pull request #257, so its checks start from the new workflow files", next: "A check that fails again goes to a fix run, and one that stops again goes to you", checks: ["Console web app"] };
+  const path = steps([
+    ...START(), ...OPENED(),
+    ev("pull_request_checks", { head_sha: "c5", state: "stopped", failed: [], cause: "check_limit_low", stopped: [{ ...WEB_STOP, usual_seconds: 480 }] }, 600),
+    ev("task_status_changed", { from: "running", to: "review_unresolved", reason: "console web app stopped", reason_kind: "check_limit_low", said: said(LOW, "check_limit_low"), cause: null, next: null, summary: "A check's time limit is too low" }),
+    ev("task_standing", { owner: "planner", situation: "check_limit_low", reason: "its limit is too low", said: said(LOW, "check_limit_low") }, 60, { actor: "supervisor" }),
+    ev("task_standing", { owner: "supervisor", situation: "check_limit_raised", reason: "the default branch changed a workflow file", said: said(RAISED, "check_limit_raised") }, 3600, { actor: "supervisor" }),
+    ev("task_status_changed", { from: "review_unresolved", to: "queued", reason: "sent back" }, 1, { actor: "supervisor" }),
+    ev("task_driven", { action: "review", why: "the default branch changed a workflow file since its check stopped, so it goes back to run its checks" }, 0, { actor: "supervisor" }),
+    ev("task_status_changed", { from: "queued", to: "running" }, 3),
+    ev("remedy_applied", RESTARTED, 30),
+    ev("pull_request_checks", { head_sha: "c5", state: "passed", failed: [] }, 600),
+  ]);
+  const titles = path.map((s) => s.title);
+  expect(titles.slice(-5)).toEqual(["Checks passed", "A check's time limit is too low", "Sent back for its checks by the Task Manager", "Checks started again", "Checks passed"]);
+  expect(path.find((s) => s.title === "A check's time limit is too low")).toMatchObject({ tone: "plain", detail: LOW, column: 2 });
+  expect(path.find((s) => s.title.startsWith("Sent back"))!.detail).toBe(RAISED);
+  expect(path.find((s) => s.title === "Checks started again")!.detail).toBe(`${RESTARTED.because}. ${RESTARTED.did}.`);
+  expect(path.filter((s) => s.detail.includes("so the limit is too low"))).toHaveLength(1);
+  for (const step of path) expect(leaks(`${step.title} ${step.detail}`)).toEqual([]);
 });

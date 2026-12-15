@@ -35,7 +35,7 @@ test("a badge shows the label and says its meaning to a screen reader", () => {
   render(<MantineProvider theme={theme}><StatusBadge status="review_unresolved" /></MantineProvider>);
   const badge = screen.getByText("Review unresolved").closest("[data-status]")!;
   expect(badge.getAttribute("data-status")).toBe("review_unresolved");
-  expect(badge.getAttribute("aria-label")).toContain("A person needs to decide what happens next");
+  expect(badge.getAttribute("aria-label")).toContain("Its page says why and what to do next");
 });
 
 // The standings the Task API serves, one for each situation the step has an owner for (moves.step_of). A

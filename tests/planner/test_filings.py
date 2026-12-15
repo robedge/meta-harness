@@ -81,12 +81,16 @@ def test_every_planner_filing_names_its_key_and_carries_its_mark():
     from pathlib import Path
 
     planner = Path(filings.__file__).parent
-    for name in ("planning", "base_fix", "follow_ups", "security_alerts", "split_issue"):
+    for name in ("planning", "goal_issue", "follow_ups", "security_alerts", "split_issue"):
         text = (planner / f"{name}.py").read_text()
         assert "filings.once(" in text and "filing=filings.mark(key)" in text, name
         assert ".create_issue(" not in text.replace("writer.create_issue, ", "").replace(
-            "writer.create_issue(row", ""
+            "lambda: writer.create_issue(repo", ""
         ), f"{name} files an issue outside filings.once"
+    # A base's fix and a repo's raised time limit are filed through goal_issue.file, which goes through it.
+    for name in ("base_fix", "check_limits"):
+        text = (planner / f"{name}.py").read_text()
+        assert "goal_issue.file(" in text and ".create_issue(" not in text, name
 
 
 def test_a_filing_whose_issue_was_closed_since_is_filed_again(key):

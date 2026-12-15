@@ -39,6 +39,7 @@ from meta_harness.planner import (
     follow_on,
     issue_repo,
     later_work,
+    linked_repos,
     planning_spend,
     plans,
     ready,
@@ -463,13 +464,17 @@ async def start(
     once recorded as its owner's, and no limit counted it. Whoever asked, no run starts for a goal that has
     started more planning runs in the last hour than any goal should (planning_spend.runaway). later: the run
     plans the goal's later work (later_work.start), which starts the count of what planning spends unasked again.
+    No run starts for a met or canceled goal, so a caller passes the goal as it read it last.
 
     Raises:
         PlanError: The task could not be started, or no planning run may start for the goal now.
     """
+    if goal.get("status") in goal_changes.CLOSED:
+        raise PlanError(f"the goal is {goal['status']}, so no planning run starts for it")
     config = settings()
-    if goal.get("intake_at") and issues:
+    if goal.get("intake_at") and issues and not str(external_ref or "").endswith(":repos"):
         # A watching goal's intake works in the repos its new issues name, not in every repo it took in (intake.py).
+        # The run that reads the repos a plan linked to (linked_repos.take) keeps them: no issue names them.
         goal = {**goal, "repos": intake_repos(goal["repos"], issues)}
     if why := await asyncio.to_thread(planning_spend.runaway, goal["id"], tasks):
         log.error("goal %s: no planning run was started: %s", goal["id"], why, extra={"problem": "defect"})
@@ -595,6 +600,7 @@ async def collect(
     sizer: Any = None,
     issues_of: Any = None,
     complete_of: Any = None,
+    change_with: Any = None,
 ) -> dict | None:
     """Turns an ended planning task's drafts into the goal's next plan version. Returns the plan saved, or None
     when the goal has no planning task, the task still runs, its plan is saved already, or another collecting
@@ -604,12 +610,15 @@ async def collect(
     each, and both the sweep and each read of the plan's page ask for it: every read once started its own
     sizing of the whole plan beside the others, which sized one task five times and met the gateway's request
     limit.
+
+    With change_with (service.change_with) and issues_of, the repos the run named as linked to the goal's are
+    added to the goal, and the goal is planned again to read them (linked_repos.py).
     """
     if goal["id"] in _collecting:
         return None
     _collecting.add(goal["id"])
     try:
-        return await _collect(goal, tasks, events, sizer, issues_of, complete_of)
+        return await _collect(goal, tasks, events, sizer, issues_of, complete_of, change_with)
     finally:
         _collecting.discard(goal["id"])
         _steps.pop(goal["id"], None)
@@ -692,7 +701,13 @@ async def plain_plan(
 
 
 async def _collect(
-    goal: dict, tasks: TaskClient, events: Events, sizer: Any, issues_of: Any, complete_of: Any = None
+    goal: dict,
+    tasks: TaskClient,
+    events: Events,
+    sizer: Any,
+    issues_of: Any,
+    complete_of: Any = None,
+    change_with: Any = None,
 ) -> dict | None:
     """collect, for the one caller that has the goal.
 
@@ -812,6 +827,12 @@ async def _collect(
     if plan is None:
         return None
     emit_saved(events, plan, "planner")
+    if change_with is not None and issues_of is not None:
+        # Every step after this one works from the goal take read again, with any repos it added.
+        started, goal = await linked_repos.take(goal, plan, task_id, tasks, events, change_with, issues_of)
+        if started:
+            # The run that reads the new repos revises this plan, and takes in any change that waits too.
+            return plan
     if issues_of is not None and await revise_for_waiting(goal, plan, tasks, events, issues_of):
         return plan
     if stopped and issues_of is not None and not _CONTINUES.search(str(task.get("external_ref") or "")):
@@ -903,8 +924,8 @@ async def revise_for_waiting(goal: dict, plan: dict, tasks: TaskClient, events: 
 
 def other_repos(goal: dict) -> list[str]:
     """The registered repos a goal may gain that it does not have: the ones its planning run is told of and may
-    name as needed. Only for a goal that has Muxxy find its issues' repos (jira.finds_repo), on a deployment whose
-    planning runs can name one: the tool a run on an installed coding tool has takes `needs_repos`."""
+    name as needed (linked_repos.take adds them). Only for a goal that has Muxxy find its issues' repos
+    (jira.finds_repo), on a deployment that runs installed coding tools."""
     from meta_harness.local_clis import tools as local_tools
     from meta_harness.planner import repos
     from meta_harness.trackers import jira
@@ -915,20 +936,6 @@ def other_repos(goal: dict) -> list[str]:
         return []
     have = {str(name).lower() for name in goal.get("repos") or []}
     return [name for name in repos.registry() if name.lower() not in have]
-
-
-def needed_repos(goal: dict, events: Events, task_id: str) -> list[str]:
-    """The repos a goal's ended planning run named as holding part of the goal's work, among the ones it was told
-    of (other_repos), spelled as the registry spells them. Empty when it named none, or the goal gains no repos."""
-    offered = {name.lower(): name for name in other_repos(goal)}
-    if not offered or not task_id:
-        return []
-    recorded = events.read(0, 5000, task_id=task_id, event_type="plan_summarized")["events"]
-    last = max(recorded, key=lambda e: e["position"], default=None)
-    named = ((last or {}).get("payload") or {}).get("needs_repos")
-    if not isinstance(named, list):
-        return []
-    return list(dict.fromkeys(offered[str(n).strip().lower()] for n in named if str(n).strip().lower() in offered))
 
 
 async def gather(

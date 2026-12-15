@@ -8,14 +8,15 @@ a day, it offers the same step to a person as the move `restart_checks` (supervi
 that button does, in full: nobody is sent to GitHub to do it.
 
 Only the control plane writes to the code host, so it is the planner, which holds the code host's access, that
-closes and reopens the pull request (code_hosts.of().restart_checks). The edge sends this one task path here
-(edge/app.py, target_for). Who may press it is who may see the task: the Task API refuses a task of another
-user's goal with 404. While GitHub Actions is down the button does nothing useful, so it is refused with the
-sentence about the outage, and the task goes on waiting for Actions.
+closes and reopens the pull request. It restarts and records through the one function every restart of a pull
+request's checks goes through (run_service/checks_again.py restart), so the Task Manager and the run's wait for its
+checks see the restart at that head. The edge sends this one task path here (edge/app.py, target_for). Who may press
+it is who may see the task: the Task API refuses a task of another user's goal with 404. While GitHub Actions is down
+the button does nothing useful, so it is refused with the sentence about the outage, and the task goes on waiting for
+Actions.
 """
 
 from meta_harness import errors
-import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -24,7 +25,7 @@ from fastapi import Depends, FastAPI
 
 from meta_harness import outside
 from meta_harness import code_hosts
-from meta_harness.supervisor import ledger
+from meta_harness.run_service import checks_again
 
 log = logging.getLogger("meta_harness.planner")
 
@@ -70,38 +71,34 @@ def register(
                     f"pull request #{number} is {pull.state}, so it has no checks to restart. Reload the "
                     "task's page to see where it stands"
                 )
-            await host.restart_checks(repo, number)
+            # Recorded where the Task Manager and the run's wait read every restart, so neither restarts the checks
+            # at this commit again. A person's press has no limit of tries, and its own event (EVENT, below).
+            unrecorded = await checks_again.restart(
+                repo,
+                number,
+                pull.head_sha,
+                task_id=task_id,
+                goal_id=task.get("goal_id"),
+                situation=str((task.get("standing") or {}).get("situation") or "restart_checks"),
+                because=f"{who} pressed Restart checks",
+                did=f"closed and reopened pull request #{number}, so GitHub starts its checks again",
+                next_step="it merges once they pass",
+                most=None,
+                host=host,
+            )
         except code_hosts.CodeHostError as err:
             down = outside.classify(err)
             detail = outside.says(down) if down is not None else f"GitHub would not restart the checks: {err}"
             raise errors.OutsideError(detail) from err
         restarted = {"repo": repo, "number": number, "head_sha": pull.head_sha}
         events.emit(EVENT, restarted, task_id=task_id, actor=who)
-        # Kept where the Task Manager keeps its own restarts, so it knows the checks were restarted at this commit.
-        try:
-            await asyncio.to_thread(
-                ledger.write,
-                {
-                    "task_id": task_id,
-                    "goal_id": task.get("goal_id"),
-                    "situation": str((task.get("standing") or {}).get("situation") or "restart_checks"),
-                    "remedy": "restart_checks",
-                    "try": 1,
-                    "of": None,
-                    "because": f"{who} pressed Restart checks",
-                    "outcome": "started",
-                    "did": f"closed and reopened pull request #{number}, so GitHub starts its checks again",
-                    "next": "it merges once they pass",
-                    "error": None,
-                    "finding": pull.head_sha,
-                },
-            )
-        except Exception as err:  # noqa: BLE001 - the checks were restarted; only the record of it is missing
+        if unrecorded is not None:
+            # The checks were restarted; only the record of it is missing.
             log.error(
                 "task %s: its checks were restarted, and that could not be recorded: %s. Nothing more is needed "
                 "unless the Task Manager restarts them a second time",
                 task_id,
-                err,
+                unrecorded,
                 extra={"problem": "outside"},
             )
         return {"task_id": task_id, **restarted, "restarted": True}

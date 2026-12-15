@@ -4,7 +4,10 @@ A task whose workflow ended ready, review_unresolved, failed or canceled and was
 a new RunTask workflow. Its pull request, when it is still open, already holds the earlier work, so the new
 workflow goes back into the review loop on it (or straight to the merge) rather than starting over. This
 activity reads what that takes: the pull request's state, branch and head from the code host, the pair that
-wrote it, and the task's earlier runs and routes, so the new workflow's runs and routes are numbered after them.
+wrote it and the tier it was routed at, the router's tiers in order, and the task's earlier runs and routes, so the
+new workflow's runs and routes are numbered after them. The tiers tell the workflow whether the task's floor is now
+above the tier its work was written at, as after the Task Manager asked for a stronger model's fix rounds
+(fix_again): its fix runs then go to a pair routed at that floor (workflows.RunTask._fix_author).
 
 A task with no pull request that was sent back after a failure that was not the work's (failures.goes_on) goes on
 from its last coding run's work, the way a run paused with its goal does (pause_activities.py). So this activity
@@ -37,8 +40,14 @@ class ResumeState:
     # The pull request now: open, merged, closed, or "" when the task has none (or its repo is a local one).
     pr_state: str = ""
     published: PublishResult | None = None
-    # The pair that wrote the pull request, which makes its fix runs. None when it can no longer be resolved.
+    # The pair that wrote the pull request, which makes its fix runs unless the task's floor is above the tier it was
+    # routed at. None when it can no longer be resolved.
     author: Candidate | None = None
+    # The tier that pair was routed at: "" for a pinned pair, and in a history from before the field.
+    author_tier: str = ""
+    # The router's tiers by name, lowest first (routing.tier_names), for a task with an open pull request. Empty in a
+    # history from before the field, and when they cannot be read: the pair that wrote it then makes its fix runs.
+    tiers: list[str] = field(default_factory=list)
     # The task's earlier runs, oldest first.
     attempts: list[Attempt] = field(default_factory=list)
     # The commit the task's last review passed, and that verdict in words, or "" when its last review asked
@@ -123,12 +132,30 @@ def _pair(label: str) -> Candidate | None:
         return None
 
 
+def _authored(attempts: list[Attempt]) -> Attempt | None:
+    """The last run that was not a review or a fix and finished: the one whose work was published."""
+    return next((a for a in reversed(attempts) if a.tier not in LOOP_TIERS and a.decision == "finished"), None)
+
+
 def author_of(attempts: list[Attempt]) -> Candidate | None:
-    """The pair of the last run that was not a review or a fix and finished: the one whose work was published."""
-    for attempt in reversed(attempts):
-        if attempt.tier not in LOOP_TIERS and attempt.decision == "finished":
-            return _pair(attempt.candidate)
-    return None
+    """The pair of the run whose work was published (_authored)."""
+    run = _authored(attempts)
+    return _pair(run.candidate) if run is not None else None
+
+
+def _tiers() -> list[str]:
+    """The router's tiers in order, or none when they cannot be read: a sent-back task's fix runs then stay with the
+    pair that wrote it, which is what they did before, and the run goes on."""
+    try:
+        return routing.tier_names()
+    except Exception as err:  # noqa: BLE001 - the fixes stay with the pair that wrote it; the log names the setting
+        activity.logger.error(
+            "resume_state: the router's tiers could not be read, so a sent-back task's fixes stay with the model that "
+            "wrote it: %s",
+            err,
+            extra={"problem": "setup", "fix_at": "config:tiers"},
+        )
+        return []
 
 
 def last_coding_run(attempts: list[Attempt]) -> tuple[str, Candidate | None]:
@@ -170,10 +197,13 @@ async def resume_state(task_id: str) -> ResumeState:
         created=False,
     )
     clean_head, clean = await asyncio.to_thread(last_clean_review, task_id)
+    authored = _authored(attempts)
     return ResumeState(
         pr_state=state,
         published=published,
         author=author_of(attempts),
+        author_tier=(authored.tier or "") if authored is not None else "",
+        tiers=await asyncio.to_thread(_tiers),
         attempts=attempts,
         clean_head=clean_head,
         clean=clean,

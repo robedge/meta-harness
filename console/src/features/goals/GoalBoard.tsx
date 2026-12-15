@@ -9,7 +9,7 @@ import { PrLink, StatusBadge, IssueLink } from "../../components/ui";
 import { BOX_BORDER_WIDTH, useBoxBorder, type BoxColor } from "../../components/boxBorder";
 import { projection } from "../tasks/Spend";
 import { NowLine } from "../tasks/TaskPath";
-import { withBaseFailures } from "../tasks/path";
+import { checksTitle, withBaseFailures } from "../tasks/path";
 import { SizeBadge, SizingDoubts, SplitWindows, gapText, heldButtons } from "./sizing";
 import { SummarySource } from "./SummarySource";
 import { FixIssue } from "./FixIssue";
@@ -77,6 +77,18 @@ export function layout(issues: IssueProgress[]): { column: Map<string, Column>; 
 }
 
 
+// A card's checks badge color by their state: only a failure of the change is red. A stop and a newer commit's
+// checks are no failure of the change, and raise no alarm.
+const CHECKS_COLORS: Record<string, string> = { passed: "teal", failed: "red", pending: "yellow", none: "yellow", stopped: "gray", replaced: "gray" };
+
+// What a card's checks badge says on hover: the checks that failed, else those that stopped, else the state in the
+// words the task's path uses for it.
+function checksTip(checks: NonNullable<IssueProgress["checks"]>): string {
+  if (checks.failed.length) return `Failing: ${checks.failed.join(", ")}`;
+  if (checks.stopped?.length) return `Stopped: ${checks.stopped.join(", ")}`;
+  return checksTitle(checks.state);
+}
+
 // events: the steps the issue's task has recorded, for what it is doing now.
 // fix: Fix with AI on a card the sizing marks, for the goal named; onFixed is told once an accept shows.
 function IssueCard(props: {
@@ -90,8 +102,10 @@ function IssueCard(props: {
   // The issues it was split from.
   from?: string[];
   fix?: { goalId: string; onFixed: () => void };
-  // Where it stands, in the planner's words (issue.says); said only when it adds to the status badge.
+  // Where it stands, in the planner's words (issue.says), and whether the planner says it adds to the status badge
+  // (issue.says_shown): only then does the card show it.
   said?: string;
+  saidShown?: boolean;
   // What the list of needs asks about it, with its button.
   need?: ServerNeed;
   onNeedDone?: () => void;
@@ -174,8 +188,8 @@ function IssueCard(props: {
             {checks && props.system ? (
               <Badge size="xs" variant="light" color="gray">checks waiting</Badge>
             ) : checks && (
-              <Tooltip label={withBaseFailures(issue.checks?.failed.length ? `Failing: ${issue.checks.failed.join(", ")}` : `Checks ${checks}`, issue.checks?.inherited)}>
-                <Badge size="xs" variant="light" color={checks === "passed" ? "teal" : checks === "failed" ? "red" : "yellow"}>checks {checks}</Badge>
+              <Tooltip label={withBaseFailures(checksTip(issue.checks!), issue.checks?.inherited)}>
+                <Badge size="xs" variant="light" color={CHECKS_COLORS[checks] ?? "gray"}>checks {checks}</Badge>
               </Tooltip>
             )}
             <SummarySource issue={issue} />
@@ -188,7 +202,7 @@ function IssueCard(props: {
             <Text size="xs" c="red" fw={600}>{props.said}</Text>
             {needButton && <NeedButton need={props.need} planning={false} goalId={props.need.goal_id} label={props.need.label} onDone={props.onNeedDone ?? (() => undefined)} heldShown={heldShown} onIssue />}
           </Stack>
-        ) : props.said && /^(Checks failed|Waits on .* needs you)/.test(props.said) ? (
+        ) : props.said && props.saidShown ? (
           <Text size="xs" data-testid="card-standing">{props.said}</Text>
         ) : null}
         {issue.refused_reason && <Text size="xs" c="red"><Said raw={issue.refused_reason} inline /></Text>}
@@ -305,7 +319,9 @@ export function GoalBoard(props: {
     <SplitWindows issues={props.all ?? props.issues}>
       <SimpleGrid cols={{ base: 1, sm: 3, lg: 5 }} spacing="sm" mb="lg">
         {COLUMNS.map((c) => {
-          const cards = props.issues.filter((i) => column.get(i.ref) === c.key);
+          // A split issue whose parts run in its place has no card: its parts' cards do its work, each says
+          // what it was split from, and a card of its own would only follow them from column to column.
+          const cards = props.issues.filter((i) => !i.split_in_place && column.get(i.ref) === c.key);
           if (c.key === "stopped" && !cards.length) return null;
           return (
             <Stack key={c.key} gap="xs" data-testid={`column-${c.key}`}>
@@ -326,6 +342,7 @@ export function GoalBoard(props: {
                   actions={props.actions?.(i)}
                   from={from.get(i.ref)}
                   said={i.says}
+                  saidShown={i.says_shown}
                   need={need(i)}
                   onNeedDone={props.onNeedDone}
                   system={held(i)}

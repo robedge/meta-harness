@@ -4,10 +4,10 @@ import { Link } from "react-router-dom";
 import { useLocation, useParams, useSearchParams } from "react-router-dom";
 import { Anchor, Badge, Button, Center, Code, Group, Loader, Paper, SegmentedControl, Stack, Text } from "@mantine/core";
 import { IconX } from "@tabler/icons-react";
-import { api, goalTitle, type MhEvent, type PullChecks, type Task } from "../../api";
+import { api, goalTitle, type MhEvent, type Task } from "../../api";
 import { buttonLabel, described } from "../../commands";
 import { TASK } from "./taskCommands";
-import { Checks, useChecks } from "./Checks";
+import { Checks, checksLabel, useChecks } from "./Checks";
 import { Reviews } from "./Reviews";
 import { SpendReport } from "./SpendReport";
 import { BudgetHold } from "./BudgetHold";
@@ -56,14 +56,6 @@ const TABS = ["timeline", "terminal", "changes", "checks", "reviews", "attempts"
 export type Tab = (typeof TABS)[number];
 
 const DETAILS_KEY = "mh.task.details";
-
-// The Checks tab's name, with how the checks stand once they are known.
-// held: an outside system holds the task, so its checks wait with it, however they last ended.
-function checksLabel(checks: PullChecks | null, held = false): string {
-  if (!checks || !checks.total) return "Checks";
-  if (checks.waiting_to_start || held) return "Checks (waiting)";
-  return checks.state === "pending" ? `Checks (${checks.passed}/${checks.total})` : checks.state === "failed" ? "Checks (failed)" : "Checks";
-}
 
 // The tab a task page URL shows: the one it names, else the Terminal when it names a run, else the Timeline.
 export function tabOf(params: URLSearchParams): Tab {

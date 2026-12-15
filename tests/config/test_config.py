@@ -822,7 +822,7 @@ def test_the_task_policys_remedy_tries_are_0_to_3_and_name_a_remedy(monkeypatch)
 
 
 def test_restart_checks_is_on_or_off_and_a_policy_stored_with_more_still_reads_as_on(client, monkeypatch):
-    """The Task Manager restarts a pull request's checks once for each commit, whatever the number, so a save takes
+    """Muxxy restarts a pull request's checks once for each commit, whatever the number, so a save takes
     only 0 or 1. A policy an earlier save took with more reads as on: it stops no service, its restart's ledger row
     says "of 1", and what needs the operator names the setting until it is fixed."""
     from meta_harness import fallback
@@ -843,8 +843,8 @@ def test_restart_checks_is_on_or_off_and_a_policy_stored_with_more_still_reads_a
     refused = client.put("/v1/config/task_policy", json={"document": {**policy, "remedies": {"restart_checks": 2}}})
     assert refused.status_code == 422
     assert refused.json()["detail"]["reasons"] == [
-        "remedies.restart_checks must be 0 or 1: the Task Manager restarts a pull request's checks once for each "
-        "commit, or not at all (0)"
+        "remedies.restart_checks must be 0 or 1: Muxxy restarts a pull request's checks once for each commit, or "
+        "not at all (0)"
     ]
 
     stored = {**policy, "remedies": {"restart_checks": 3}}

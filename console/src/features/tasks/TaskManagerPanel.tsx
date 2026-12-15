@@ -80,7 +80,7 @@ function movesFor(task: Task): Record<string, Move> {
     merge_as_is: {
       label: "Merge as it is",
       icon: <IconGitMerge size={14} />,
-      asks: { title: "Merge as it is?", says: "The last review's findings stay unfixed, and the pull request merges once its checks pass." },
+      asks: { title: "Merge as it is?", says: "The pull request merges as it is, with no more fixes. What its fix rounds left unfixed stays unfixed." },
       command: TASK.merge,
     },
     start_over: {

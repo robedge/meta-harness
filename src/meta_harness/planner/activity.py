@@ -78,10 +78,13 @@ def contributed_at(opened_at: str, events: list[dict]) -> str:
     merged or closed, whichever came last.
 
     The task's updated_at would not do: an edit of its budget or a claim of its review changes it too. A fix
-    round's pull_request_summary is recorded only once its fix is pushed."""
+    round's pull_request_summary is recorded once its fix is pushed, and for a fix run that changed nothing, which
+    says so (v2's changed) and contributed nothing."""
     times = [opened_at]
     for event in events:
-        fixed = event["event_type"] == "pull_request_summary" and event["payload"].get("fix_round")
+        payload = event["payload"]
+        summary = event["event_type"] == "pull_request_summary"
+        fixed = summary and payload.get("fix_round") and payload.get("changed") is not False
         if (fixed or event["event_type"] in ("pull_request_opened", *END_TYPES)) and event.get("time_utc"):
             times.append(event["time_utc"])
     return max(times, key=datetime.fromisoformat)

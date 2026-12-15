@@ -570,7 +570,9 @@ async def test_a_base_that_failed_before_the_outage_was_known_starts_no_fix_task
     assert base_repair.held_by(repo) == "github_actions" and errors == []
 
 
-async def test_a_pull_requests_failed_checks_are_not_rerun_during_an_actions_outage(host, repo, monkeypatch):
+async def test_a_pull_requests_failed_check_waits_out_an_actions_outage_and_is_rerun_after_it(host, repo, monkeypatch):
+    """As the base's repair holds its failed checks (above): no fix run is paid for a failure the outage may have
+    caused, and a rerun now would use up its one."""
     from meta_harness.run_service.shared import ChecksRequest
 
     async def no_wait(seconds):
@@ -583,11 +585,11 @@ async def test_a_pull_requests_failed_checks_are_not_rerun_during_an_actions_out
     request = ChecksRequest(repo=repo, head_sha="c0")
 
     held = await ActivityEnvironment().run(activities.wait_checks, request)
-    assert held.state == "failed" and host.reran == [], "the failure stands, and a rerun now would use up its one"
+    assert (held.state, held.cause, held.failed) == ("stopped", "checks_stopped_outside", []), "it waits for Actions"
+    assert host.reran == []
     down["now"] = False
-    host.runs["c1"] = [CheckRun("console", "completed", FAILED, "", 8)]
-    again = await ActivityEnvironment().run(activities.wait_checks, ChecksRequest(repo=repo, head_sha="c1"))
-    assert host.reran == [8] and again.state == "failed", "once Actions is back it is rerun, and fails again"
+    again = await ActivityEnvironment().run(activities.wait_checks, request)
+    assert host.reran == [7] and again.state == "failed", "once Actions is back it is rerun, and fails again"
 
 
 async def test_a_check_that_stops_during_an_actions_outage_is_held_and_started_again_after_it(host, repo, monkeypatch):

@@ -1489,6 +1489,92 @@
     ],
     "type": "object"
   },
+  "pull_request_summary v2": {
+    "additionalProperties": true,
+    "properties": {
+      "changed": {
+        "type": "boolean"
+      },
+      "fix_round": {
+        "type": "integer"
+      },
+      "heading": {
+        "type": "string"
+      },
+      "pr_url": {
+        "type": "string"
+      },
+      "source": {
+        "enum": [
+          "run",
+          "recorded",
+          "files"
+        ],
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "pr_url",
+      "fix_round",
+      "source"
+    ],
+    "type": "object"
+  },
+  "pull_request_summary v3": {
+    "additionalProperties": true,
+    "properties": {
+      "asked": {
+        "enum": [
+          "checks",
+          "findings",
+          "security",
+          "conflict"
+        ],
+        "type": "string"
+      },
+      "changed": {
+        "type": "boolean"
+      },
+      "checks": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "fix_round": {
+        "type": "integer"
+      },
+      "heading": {
+        "type": "string"
+      },
+      "pr_url": {
+        "type": "string"
+      },
+      "review_round": {
+        "type": "integer"
+      },
+      "source": {
+        "enum": [
+          "run",
+          "recorded",
+          "files"
+        ],
+        "type": "string"
+      },
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "pr_url",
+      "fix_round",
+      "source"
+    ],
+    "type": "object"
+  },
   "remedy_applied v1": {
     "additionalProperties": true,
     "properties": {
@@ -1534,6 +1620,61 @@
       "because",
       "did",
       "next"
+    ],
+    "type": "object"
+  },
+  "remedy_applied v2": {
+    "additionalProperties": true,
+    "properties": {
+      "because": {
+        "type": "string"
+      },
+      "checks": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "did": {
+        "type": "string"
+      },
+      "error": {
+        "type": "string"
+      },
+      "next": {
+        "type": "string"
+      },
+      "of": {
+        "type": "integer"
+      },
+      "outcome": {
+        "enum": [
+          "started",
+          "done",
+          "failed"
+        ],
+        "type": "string"
+      },
+      "remedy": {
+        "type": "string"
+      },
+      "situation": {
+        "type": "string"
+      },
+      "try": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "situation",
+      "remedy",
+      "try",
+      "of",
+      "outcome",
+      "because",
+      "did",
+      "next",
+      "checks"
     ],
     "type": "object"
   },
@@ -3474,6 +3615,84 @@
     ],
     "additionalProperties": true
   },
+  "task_status_changed v5": {
+    "additionalProperties": true,
+    "properties": {
+      "cause": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "from": {
+        "type": "string"
+      },
+      "next": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reason": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "reason_facts": {
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "reason_kind": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "said": {
+        "properties": {
+          "kind": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "raw": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "wordings": {
+            "type": "object"
+          }
+        },
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "summary": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "to": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "from",
+      "to",
+      "cause",
+      "next",
+      "summary"
+    ],
+    "type": "object"
+  },
   "task_standing v5": {
     "type": "object",
     "properties": {
@@ -4112,6 +4331,33 @@
       "decision",
       "detail",
       "spent_usd"
+    ],
+    "additionalProperties": true
+  },
+  "check_limit_raise_started v1": {
+    "type": "object",
+    "properties": {
+      "goal_id": {
+        "type": "string"
+      },
+      "repo": {
+        "type": "string"
+      },
+      "ref": {
+        "type": "string"
+      },
+      "checks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "goal_id",
+      "repo",
+      "ref",
+      "checks"
     ],
     "additionalProperties": true
   }

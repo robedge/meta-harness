@@ -27,6 +27,8 @@ const SECOND = issue(2, { split_into: [ref(12), ref(13)], ...SPLIT });
 const part = (n: number, status: string | null, fields: Partial<IssueProgress> = {}) =>
   issue(n, { task_id: status ? `t-${n}` : null, task_status: status, ...fields });
 const closed = (n: number) => part(n, "closed", { state: "closed" });
+// A split issue whose own task is still at work: it is not replaced yet, so the Board keeps its card.
+const OWN = { split_in_place: false, task_id: "t-own", task_status: "running" };
 
 
 function renderIn(element: React.ReactElement) {
@@ -58,7 +60,7 @@ test("what an ended goal left unfinished leaves out a replaced issue, whose part
 });
 
 test("a split with no record of what it became still gives its reason", () => {
-  const old = issue(6, { was_split: true, replaced: true, split_in_place: true, column: "queued", says: "Split: open", held_reason: "split into #61, #62, which run in its place. It closes once they are done" });
+  const old = issue(6, { was_split: true, replaced: true, column: "queued", says: "Split: open", held_reason: "split into #61, #62, which run in its place. It closes once they are done", ...OWN });
   renderIn(<GoalBoard issues={[old]} tasks={{}} spend={{}} />);
   expect(screen.getByTestId("split-note").textContent).toBe("Split into #61, #62, which run in its place. It closes once they are done");
   expect(screen.queryByText(/Not started/)).toBeNull();
@@ -81,13 +83,13 @@ test("a held issue, and a split that has made no issues yet, are not split", () 
 });
 
 test("it says too large only when the planner says size was the reason", () => {
-  const large = issue(4, { ...SPLIT, split_into: [ref(41)], split_for_size: true, split_why: null });
+  const large = issue(4, { ...SPLIT, split_into: [ref(41)], split_for_size: true, split_why: null, ...OWN });
   renderIn(<GoalBoard issues={[large]} tasks={{}} spend={{}} />);
   expect(screen.getByTestId("split-note").textContent).toBe("Too large for one task. Split into o/r#41");
   expect(screen.queryByRole("button", { name: "Why" })).toBeNull();
 });
 
-test("the board says what was split into what on a finished goal, and never that a closed issue has not started", () => {
+test("the board draws no card for a split issue its parts replaced, and each part says what it was split from", () => {
   const all = [
     { ...FIRST, state: "closed" }, { ...SECOND, state: "closed" }, closed(11), closed(12), closed(13),
     issue(5, { state: "closed", held_reason: "sized large: it spans two services", size: "large" }),
@@ -95,23 +97,24 @@ test("the board says what was split into what on a finished goal, and never that
   renderIn(<GoalBoard issues={all} tasks={{}} spend={{}} />);
   const done = within(screen.getByTestId("column-done"));
   expect(screen.queryByText(/Not started/)).toBeNull();
+  expect(done.getAllByTestId("issue-card")).toHaveLength(4);
+  expect(done.queryByText("Issue 1")).toBeNull();
+  expect(done.queryByText("Issue 2")).toBeNull();
   const notes = done.getAllByTestId("split-note").map((n) => n.textContent);
-  expect(notes).toEqual(expect.arrayContaining([
-    "Split into o/r#11 and o/r#12 · Why", "Split into o/r#12 and o/r#13 · Why", "Split from o/r#1 and o/r#2",
-  ]));
-
-  // Why opens the reason and not the card's task.
-  fireEvent.click(done.getAllByRole("button", { name: "Why" })[0]);
-  expect(done.getByText("It holds two separate changes")).toBeTruthy();
+  expect(notes).toContain("Split from o/r#1 and o/r#2");
+  expect(notes.some((n) => n?.startsWith("Split into"))).toBe(false);
 });
 
 test("Enter on a link or Why in a card stays on the goal's page", () => {
-  const ended = { ...FIRST, task_id: "t-1", task_status: "closed" };
+  const ended = { ...FIRST, ...OWN };
   renderIn(<GoalBoard issues={[ended, part(11, "running")]} tasks={{}} spend={{}} />);
   fireEvent.keyDown(screen.getByRole("button", { name: "Why" }), { key: "Enter" });
   fireEvent.keyDown(screen.getAllByRole("link", { name: "o/r#12" })[0], { key: "Enter" });
   // The card's own issue link, as well as those in its note.
   for (const link of screen.getAllByRole("link", { name: "o/r#1" })) fireEvent.keyDown(link, { key: "Enter" });
+  // Why opens the reason and not the card's task.
+  fireEvent.click(screen.getByRole("button", { name: "Why" }));
+  expect(screen.getByText("It holds two separate changes")).toBeTruthy();
   expect(screen.queryByText("task page")).toBeNull();
 });
 

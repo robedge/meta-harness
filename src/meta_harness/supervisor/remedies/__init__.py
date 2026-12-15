@@ -35,20 +35,22 @@ class Outcome:
     did: str
     next: str
     # What the remedy found or acted on, kept in the ledger row's finding: the head commit a restart of the
-    # checks was made at, so it is made once per commit.
+    # checks was made at, so it is made once per commit (run_service/checks_again.py restart_head reads it).
     finding: str | None = None
 
 
 @dataclass
 class Context:
     """What a remedy works with: the task, its goal, its pull request as read, the decision that named the
-    remedy, and the supervisor's clients."""
+    remedy, the supervisor's clients, and the facts the decision was made from (rules.Facts; None where a caller
+    has none), which a remedy's words may name."""
 
     task: dict
     goal: dict | None
     pull: Any
     decision: Any
     supervisor: Any
+    facts: Any = None
 
 
 class Remedy:

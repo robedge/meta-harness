@@ -117,7 +117,6 @@ def test_every_postgres_image_is_pinned_to_one_multi_platform_digest():
     assert sorted(name for name, _ in refs) == [
         "compose.yaml",
         "control-plane.yml",
-        "control-plane.yml",
         "e2e.yml",
         "mh-postgres.service",
     ]
@@ -165,6 +164,15 @@ def _check_jobs() -> dict[str, dict]:
     return {name: job for name, job in found.items() if "which" not in name}
 
 
+def _whole(name: str) -> str | None:
+    """The check a part job stands under: its result job's name, which the scope job lists and the deploy waits for.
+    None for a job that is no part."""
+    if name.startswith("sandbox check part "):
+        return "sandbox runs this repo's checks"
+    whole, part, _ = name.partition(" part (")
+    return whole if part else None
+
+
 def test_the_deploy_workflow_waits_for_every_check_main_runs():
     """A renamed CI job would leave the deploy waiting for a check that never comes."""
     scope, checks = _checks_scripts()
@@ -173,10 +181,15 @@ def test_the_deploy_workflow_waits_for_every_check_main_runs():
     on_main = {
         name
         for name, job in _check_jobs().items()
-        if "github.event_name == 'pull_request'" not in job["if"] and not name.startswith("sandbox check part ")
+        if "github.event_name == 'pull_request'" not in job["if"] and not _whole(name)
     }
     assert set(checks.REQUIRED) == on_main
-    assert set().union(*scope.SKIPS.values()) == {n for n in _check_jobs() if not n.startswith("sandbox check part ")}
+    assert set().union(*scope.SKIPS.values()) == {n for n in _check_jobs() if not _whole(n)}
+    # Each part's check has its result job, under a name that does not start the part's: Muxxy finds a check's job by
+    # the name before " (" (planner/check_limits.py), and a part must not find its result job too.
+    for name in _check_jobs():
+        if whole := _whole(name):
+            assert whole in _check_jobs() and not name.startswith(f"{whole} ("), name
 
 
 def test_the_deploy_workflow_signs_in_with_what_the_platform_stack_creates():
@@ -510,16 +523,17 @@ def test_a_change_to_the_consoles_source_alone_runs_only_the_console_check():
     assert "console web app" not in scope.SKIPS["console"] and "control plane tests" in scope.SKIPS["console"]
     assert set(scope.SKIPS["skip"]) == {"zero-cost end-to-end check", "sandbox runs this repo's checks"}
     workflow = (ROOT / ".github" / "workflows" / "control-plane.yml").read_text()
-    console_job = workflow.split("  console:", 1)[1]
+    console_job = workflow.split("  console-parts:", 1)[1].split("\n  console:", 1)[0]
     # Every test that reads the console's source runs there (tests/test_console_source_mark.py), and none skips.
     assert "uv run pytest -q -rs -n auto -m console_source tests | tee pytest.out" in console_job, "the scan moves"
+    assert console_job.count("if: needs.scope.outputs.scope == 'console' && matrix.part == 'browser'") == 2
     assert 'if grep "SKIPPED" pytest.out; then' in console_job and "set -o pipefail" in console_job
 
 
 def test_each_check_skips_only_when_the_scope_job_names_it():
     """With no list, when the scope job fails or times out, `'[]'` stands in and the check runs."""
     for name, job in _check_jobs().items():
-        listed = "sandbox runs this repo's checks" if name.startswith("sandbox check part ") else name
+        listed = _whole(name) or name
         quoted = listed.replace("'", "''")
         skips = f"!contains(fromJSON(needs.scope.outputs.skip || '[]'), '{quoted}') }}}}"
         assert job["if"] in (
@@ -805,7 +819,9 @@ def test_every_check_runs_when_github_cannot_be_read(monkeypatch):
     assert waits == [2.0, 4.0, 8.0], "a read that fails is tried again before it counts"
 
 
-@pytest.mark.parametrize("event, skip", [("push", ["console web app"]), ("pull_request", [])])
+@pytest.mark.parametrize(
+    "event, skip", [("push", ["console web app"]), ("pull_request", ["sandbox runs this repo's checks"])]
+)
 def test_the_scope_job_prints_the_scope_and_the_jobs_to_skip(monkeypatch, event, skip):
     scope, checks = _checks_scripts()
     asked = []
@@ -814,7 +830,8 @@ def test_the_scope_job_prints_the_scope_and_the_jobs_to_skip(monkeypatch, event,
     monkeypatch.setattr(checks, "settled", lambda *args: asked.append(args) or ["console web app"])
     printed = scope.outputs(event, "merge")
     assert printed.splitlines() == ["scope=run", f"skip={json.dumps(skip)}"], "two outputs, one line each"
-    assert asked == ([("o/r", "merge", "before", ())] if event == "push" else []), "a pull request asks GitHub nothing"
+    unaltered = (["sandbox runs this repo's checks"],)
+    assert asked == ([("o/r", "merge", "before", *unaltered)] if event == "push" else []), "a pull request asks nothing"
 
 
 def test_the_deploy_waits_until_main_has_passed_or_skipped_every_check(monkeypatch, tmp_path):
@@ -924,6 +941,113 @@ def test_the_sandbox_checks_parts_run_everything_the_one_command_runs():
     result = workflow.split("  image-checks:", 1)[1].split("\n  harness-server:", 1)[0]
     assert "name: sandbox runs this repo's checks" in result and "needs: [scope, image-check-parts]" in result
     assert '[ "$PARTS" = success ]' in result
+
+
+def _matrix(workflow: str, job: str) -> list[dict]:
+    """A job's matrix rows, as the workflow file lists them."""
+    import yaml
+
+    return yaml.safe_load((WORKFLOWS / workflow).read_text())["jobs"][job]["strategy"]["matrix"]["include"]
+
+
+def test_the_control_plane_tests_split_the_suite_where_the_sandbox_check_does():
+    """Two parts side by side: the first names the folders the sandbox check's first Python part names, and the second
+    ignores exactly those, so a new folder runs in it without a change here."""
+    sandbox = dict(re.findall(r"- part: (\S+)\n\s+checks: (.+)", (WORKFLOWS / "e2e.yml").read_text()))
+    named = sandbox["python-a"].split("uv run pytest -q -n auto ", 1)[1].split()
+    first, rest = _matrix("control-plane.yml", "test-parts")
+    assert first["tests"].split() == named
+    assert rest["tests"] == " ".join(f"--ignore={folder}" for folder in named)
+    assert {first["data"], rest["data"]} == {"planner", "rest"}
+
+
+def test_the_coverage_report_runs_no_test_and_reads_what_the_test_parts_recorded():
+    """The suite ran twice, once under coverage, and the coverage run set how long a pull request waited: 11 to 20
+    minutes, cut off twice at its limit. Now the test parts record coverage on a pull request, with the core that adds
+    almost nothing to a run, and the report only combines it."""
+    import yaml
+
+    jobs = yaml.safe_load((WORKFLOWS / "control-plane.yml").read_text())["jobs"]
+    parts, report = jobs["test-parts"], jobs["quality"]
+    assert parts["env"]["COVERAGE_CORE"] == "sysmon"
+    run = next(
+        step for step in parts["steps"] if step.get("name") == "make test, with every database test required to run"
+    )
+    assert (
+        run["env"]["COVER"]
+        == "${{ github.event_name == 'pull_request' && '--cov=src/meta_harness --cov-report=' || '' }}"
+    )
+    assert "uv run pytest -q -rs -n auto $COVER $TESTS | tee pytest.out" in run["run"]
+    upload = next(step for step in parts["steps"] if "upload-artifact" in step.get("uses", ""))
+    assert upload["with"]["include-hidden-files"] is True and upload["with"]["name"] == "coverage-${{ matrix.data }}"
+    assert report["needs"] == ["scope", "test-parts"]
+    script = "\n".join(step.get("run", "") for step in report["steps"])
+    assert "pytest" not in script and "uv run coverage combine .coverage.*" in script
+    download = next(step for step in report["steps"] if "download-artifact" in step.get("uses", ""))
+    assert download["with"] == {"pattern": "coverage-*", "merge-multiple": True}
+
+
+def test_the_end_to_end_parts_run_every_step_once():
+    """The end-to-end check runs in parts side by side. Between them they run every step of e2e.sh, each once."""
+    script = (ROOT / "samples/temporal-run-task/e2e.sh").read_text()
+    steps = re.search(r'^STEPS="(.+)"$', script, re.M).group(1).split()
+    assert re.findall(r"^if wanted ([\w-]+); then$", script, re.M) == steps
+    parted = [step for row in _matrix("e2e.yml", "e2e-parts") for step in row["steps"].split()]
+    assert sorted(parted) == sorted(steps)
+    result = (WORKFLOWS / "e2e.yml").read_text().split("\n  e2e:\n", 1)[1].split("\n  # The checks a task", 1)[0]
+    assert "name: zero-cost end-to-end check" in result and "needs: [scope, e2e-parts]" in result
+    assert '[ "$PARTS" = success ]' in result
+
+
+def test_the_e2e_script_refuses_a_step_it_does_not_have(tmp_path):
+    script = ROOT / "samples/temporal-run-task/e2e.sh"
+    refused = subprocess.run(
+        ["bash", str(script)], env={"PATH": "/usr/bin:/bin", "GATEWAY": "fake", "E2E_STEPS": "run no-such-step"},
+        capture_output=True, text=True, check=False, cwd=tmp_path,
+    )  # fmt: skip
+    assert refused.returncode == 2 and "e2e.sh has no step no-such-step" in refused.stdout
+
+
+def test_the_console_parts_run_every_check_the_one_job_ran():
+    """The console's check runs in parts side by side, the unit tests cut in two by vitest's --shard."""
+    checks = " && ".join(row["checks"] for row in _matrix("control-plane.yml", "console-parts"))
+    for command in (
+        "npm run typecheck",
+        "npm test -- --shard=1/2",
+        "npm test -- --shard=2/2",
+        "npm run build",
+        "npx playwright install --with-deps chromium",
+        'npm run test:browser -- --grep-invert "color contrast"',
+    ):
+        assert command in checks, command
+    result = (WORKFLOWS / "control-plane.yml").read_text().split("\n  console:\n", 1)[1]
+    assert "name: console web app" in result and "needs: [scope, console-parts]" in result
+
+
+def test_the_sandbox_check_runs_only_for_a_change_to_what_it_proves():
+    """It took 9 to 12 minutes on every pull request. It proves the image and the sandbox can run this repo's checks,
+    so only a change to those, or to what installs or runs the checks, runs it."""
+    scope, _ = _checks_scripts()
+    for path in (
+        "images/harness-pi/Dockerfile",
+        "samples/temporal-run-task/stack.sh",
+        "src/meta_harness/run_service/sandbox.py",
+        "src/meta_harness/run_service/egress_check.py",
+        "uv.lock",
+        "pyproject.toml",
+        "console/package-lock.json",
+        "console/vite.config.ts",
+        "tests/conftest.py",
+        ".github/workflows/e2e.yml",
+    ):
+        assert scope.touches_the_sandbox(["src/meta_harness/said.py", path]), path
+        assert "sandbox runs this repo's checks" not in scope.skips(["src/meta_harness/said.py", path]), path
+    assert scope.touches_the_sandbox([]), "with nothing to go on, the check runs"
+    for paths in (["src/meta_harness/said.py"], ["tests/supervisor/test_rules.py", "console/src/api.ts"]):
+        assert not scope.touches_the_sandbox(paths)
+        assert scope.skips(paths) == ["sandbox runs this repo's checks"]
+    # A scope that skips it already lists it once.
+    assert scope.skips(["console/src/api.ts", "AGENTS.md"]) == list(scope.SKIPS["skip"])
 
 
 def test_the_vm_and_ci_keep_a_runs_sandbox_off_this_machines_own_services():

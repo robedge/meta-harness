@@ -7,6 +7,7 @@ local bare repo for git and a fake code host for GitHub's API.
 import contextlib
 import dataclasses
 import json
+import logging
 import subprocess
 from pathlib import Path
 
@@ -595,7 +596,11 @@ class _Ledger:
 
     def fetchall(self) -> list[tuple]:
         _, params = self._query
-        return [(row["remedy"], row["finding"]) for row in self.rows if row["remedy"] in params[1:] and row["finding"]]
+        return [
+            (row["remedy"], row["finding"], row.get("outcome", "started"))
+            for row in self.rows
+            if row["remedy"] in params[1:] and row["finding"]
+        ]
 
     def rerun(self, *names: str, retries: int = 0) -> None:
         """A failed check's re-run, recorded before."""
@@ -614,6 +619,39 @@ def _checks(monkeypatch, answers: list[list[CheckRun]], attempts: dict[int, int]
 
     ledger = _Ledger()
     seen = {"reads": 0, "rerun": [], "emitted": [], "ledger": ledger, "usual": {}, "step": "", "head": ""}
+    # The base's newest commits that changed a workflow file, the commit of the base the head stands on and the
+    # commits that one holds, the commit's workflow runs (run 7, which a pull request event started), and the pull
+    # requests closed and reopened (GitHub.restart_checks). No workflow change by default, so a wait re-runs failed
+    # jobs as it did before it asked.
+    seen.update(
+        workflows=[],
+        stands_on="b0b0b0b",
+        holds=set(),
+        restarted=[],
+        pull_state="open",
+        workflow_runs=[code_hosts.WorkflowRun(7, 1, "pull_request", 1)],
+    )
+
+    async def workflow_commits(repo, branch):
+        if isinstance(seen["workflows"], Exception):
+            raise seen["workflows"]
+        return list(seen["workflows"])
+
+    async def workflow_runs(repo, sha):
+        if isinstance(seen["workflow_runs"], Exception):
+            raise seen["workflow_runs"]
+        return list(seen["workflow_runs"])
+
+    async def merge_base(repo, base, sha):
+        return seen["stands_on"]
+
+    async def contains(repo, commit, sha):
+        return commit == sha or sha in seen["holds"]
+
+    async def restart_checks(repo, number):
+        if seen.get("restart_refuses"):
+            raise CodeHostError("GitHub answered 502", retryable=True, status=502)
+        seen["restarted"].append(number)
 
     async def check_runs(repo, sha):
         found = answers[min(seen["reads"], len(answers) - 1)]
@@ -638,7 +676,7 @@ def _checks(monkeypatch, answers: list[list[CheckRun]], attempts: dict[int, int]
         return seen["step"]
 
     async def read_pull_request(repo, number):
-        return code_hosts.PullRequest(repo, number, "", "open", seen["head"], "")
+        return code_hosts.PullRequest(repo, number, "", seen["pull_state"], seen["head"], "")
 
     async def failed_job_log(repo, run_id, check):
         return ""
@@ -654,6 +692,11 @@ def _checks(monkeypatch, answers: list[list[CheckRun]], attempts: dict[int, int]
         "stopped_step": stopped_step,
         "read_pull_request": read_pull_request,
         "failed_job_log": failed_job_log,
+        "workflow_commits": workflow_commits,
+        "workflow_runs": workflow_runs,
+        "merge_base": merge_base,
+        "contains": contains,
+        "restart_checks": restart_checks,
     }.items():
         monkeypatch.setattr(code_hosts.GitHub, name, staticmethod(fn))
     monkeypatch.setattr(activities.asyncio, "sleep", no_wait)
@@ -692,8 +735,13 @@ async def test_a_failed_actions_check_is_re_run_once_and_a_pass_on_the_re_run_co
 
     assert seen["rerun"] == [7]
     assert result.state == "passed", "a check that passes on its re-run is no failure, and no fix run is sent"
-    [remedy] = [a for a, k in seen["emitted"] if a[0] == "remedy_applied"]
-    assert remedy[1]["did"] == "re-ran the failed jobs of tests, in case they failed by chance"
+    [(remedy, recorded)] = [(a, k) for a, k in seen["emitted"] if a[0] == "remedy_applied"]
+    assert (remedy[1]["because"], remedy[1]["did"]) == (
+        "tests failed",
+        "Muxxy ran it again, since a check can fail by chance",
+    )
+    # The checks run again are data on the event (remedy_applied v2), which Repo health counts them by.
+    assert remedy[1]["checks"] == ["tests"] and recorded["schema_version"] == 2
 
 
 async def test_a_check_that_fails_again_or_was_re_run_already_or_is_not_actions_goes_to_its_fix_run(monkeypatch):
@@ -750,9 +798,11 @@ async def test_a_stopped_check_is_started_again_and_a_pass_after_counts(monkeypa
     assert seen["rerun"] == [7] and result.state == "passed", "a stop is no failure: it is started again"
     [start] = _remedies(seen)
     assert start["remedy"] == checks_again.START and start["situation"] == "checks_stopped"
-    assert start["because"] == "console web app stopped at its 10-minute time limit on abc1234"
-    assert start["did"] == "started console web app again"
+    # Both halves come from one said.py kind (checks_started), and the commit stays in the ledger's finding.
+    assert start["because"] == "console web app stopped at its 10-minute time limit"
+    assert start["did"] == "Muxxy started it again"
     assert "failed" not in start["did"] + start["because"] and "by chance" not in start["did"]
+    assert start["checks"] == [WEB] and "abc1234" not in start["because"] + start["did"] + start["next"]
     assert [row["remedy"] for row in seen["ledger"].rows] == [checks_again.START]
 
 
@@ -908,6 +958,61 @@ async def test_a_check_stopped_while_github_actions_is_down_starts_nothing_and_w
     assert result.stopped[0].usual_seconds is None, "during an outage the limit is not what stopped it"
 
 
+def _actions(monkeypatch, down: dict) -> None:
+    """GitHub's status page lists Actions as down while down["now"] is true."""
+    from meta_harness import outside
+
+    async def page() -> dict[str, str]:
+        return {"Actions": "major_outage"} if down["now"] else {}
+
+    monkeypatch.setattr(outside, "_status_page", page)
+
+
+OUTAGE_WARNING = "wait_checks: GitHub Actions is down, so no failed check is re-run; it is tried again"
+
+
+async def test_a_failed_check_waits_out_an_outage_and_is_re_run_once_actions_is_back(monkeypatch, caplog):
+    """Its re-run for the task is not used: during the outage no fix run is paid for a failure that may be the
+    outage's. Once Actions is back the Task Manager sends the task back, and the wait re-runs the check once."""
+    down = {"now": True}
+    _actions(monkeypatch, down)
+    seen = _checks(monkeypatch, [[FAIL]], {7: 1})
+
+    with caplog.at_level(logging.WARNING):
+        held = await _wait()
+
+    assert seen["rerun"] == [] and _remedies(seen) == [] and seen["ledger"].rows == [], "nothing runs or uses a try"
+    assert held.state == "stopped" and held.failed == [], "no fix run"
+    assert (held.cause, held.system) == ("checks_stopped_outside", "github_actions")
+    assert [check.name for check in held.stopped] == [WEB]
+    assert caplog.text.count(OUTAGE_WARNING) == 1
+
+    # Actions is back: the same head's wait re-runs it once, and what it does then decides.
+    down["now"] = False
+    seen.update(reads=0, emitted=[])
+    answers = [[FAIL], [RUNNING], [FAIL]]
+    monkeypatch.setattr(code_hosts.GitHub, "check_runs", staticmethod(_reads(seen, answers)))
+
+    after = await _wait()
+
+    assert seen["rerun"] == [7], "re-run once, as it would have been without the outage"
+    assert [r["remedy"] for r in _remedies(seen)] == ["rerun_checks"]
+    assert after.state == "failed" and [f.name for f in after.failed] == [WEB], "failed again, it goes to a fix run"
+
+
+async def test_during_an_outage_a_failed_check_whose_re_run_is_used_goes_to_its_fix_run(monkeypatch, caplog):
+    """It failed for a reason on its re-run, before the outage."""
+    _actions(monkeypatch, {"now": True})
+    seen = _checks(monkeypatch, [[FAIL]], {7: 2})
+    seen["ledger"].rerun(WEB)
+
+    with caplog.at_level(logging.WARNING):
+        result = await _wait()
+
+    assert result.state == "failed" and [f.name for f in result.failed] == [WEB] and seen["rerun"] == []
+    assert OUTAGE_WARNING not in caplog.text, "no check waits for Actions"
+
+
 async def test_a_start_and_a_re_run_never_use_each_other_up(monkeypatch):
     # A check started again at an earlier commit still has its one re-run for a failure.
     seen = _checks(monkeypatch, [[FAIL], [RUNNING], [PASS]], {7: 1})
@@ -981,12 +1086,11 @@ async def test_a_failed_check_with_no_output_is_told_what_is_known():
     assert "gave no output" not in prompt
 
 
-def test_no_prompt_says_a_check_gave_no_output_but_the_one_the_release_before_fills():
-    """The release before still fills fix-check-no-output during a deploy, so it stays until a later one."""
-    saying = sorted(path.stem for path in prompts.FOLDER.glob("*.txt") if "gave no output" in path.read_text())
-    assert saying == ["fix-check-no-output"]
-    source = Path(activities.__file__).parents[1]
-    assert not [path.name for path in source.rglob("*.py") if '"fix-check-no-output"' in path.read_text()]
+def test_no_prompt_says_a_check_gave_no_output():
+    """A fix run is told what is known of a check: its log, that the code host kept none, or that it stopped at its
+    time limit. "Gave no output" told the run nothing it could act on, and sent it after a check that had stopped."""
+    saying = sorted(path.name for path in prompts.FOLDER.rglob("*.txt") if "gave no output" in path.read_text())
+    assert not saying, f"{saying}: a prompt says a check gave no output"
 
 
 def test_a_check_runs_actions_run_is_read_from_its_details_link():

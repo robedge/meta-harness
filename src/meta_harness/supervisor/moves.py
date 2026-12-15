@@ -29,7 +29,7 @@ MOVES = {
     ),
     "retry_stronger": "Run the review and its fixes again, with a stronger model writing the fixes.",
     "retry": "Send the task back to review, or run it again when it has no pull request.",
-    "merge_as_is": "Merge the pull request with the last review's findings unfixed.",
+    "merge_as_is": "Merge the pull request as it is, with what its fix rounds left unfixed.",
     "restart_checks": (
         "Close and reopen the pull request, so GitHub starts its checks again from nothing, then merge it once they "
         "pass."
@@ -153,13 +153,18 @@ def ranked(situation: str, facts: "Facts") -> tuple[str, ...]:
         return (PERMISSION_MOVES[situation], "retry", "cancel")
     if situation == "review_clean_conflict":
         return ("resolve_and_merge" if facts.mergeable in ("conflict", "unknown") else "merge", "cancel")
+    stronger = ("retry_stronger",) if facts.fix_again_left else ()
     if situation == "review_unresolved_conflict":
-        stronger = ("retry_stronger",) if facts.fix_again_left else ()
-        return ("resolve_and_merge", *stronger, "start_over", "cancel")
+        # A cause whose work may be right is never started over (failures.KEEPS_WORK).
+        over = () if facts.cause in failures.KEEPS_WORK else ("start_over",)
+        return ("resolve_and_merge", *stronger, *over, "cancel")
     if situation == "review_unresolved":
-        if facts.fix_again_left:
-            return ("retry_stronger", "retry", "merge_as_is", "start_over", "cancel")
-        return ("retry", "merge_as_is", "start_over", "cancel")
+        return (*stronger, "retry", "merge_as_is", "start_over", "cancel")
+    if situation == failures.CHECKS_STILL_FAIL:
+        # Checks that still fail after a fix round asked only for them changed nothing: a stronger model while one has
+        # not tried, then the pull request, where the failing check and the fix run's answer are, Retry, which as a
+        # person's re-runs the failed checks first, and Merge as it is. Never a start over (failures.KEEPS_WORK).
+        return (*stronger, "open_pull_request", "retry", "merge_as_is", "cancel")
     if situation == "ready":
         if conflict:
             return ("resolve_and_merge", "open_pull_request")
@@ -180,8 +185,7 @@ def ranked(situation: str, facts: "Facts") -> tuple[str, ...]:
     if situation == "checks_missing_restarted":
         return ("restart_checks", "start_over", "cancel")
     if situation in failures.CHECK_ASKS:
-        # A person's retry sends it back through its review loop, which starts its checks again; for a limit that is
-        # too low, once the person has raised it in the repo's workflow file.
+        # A person's retry sends it back through its review loop, which starts its checks again.
         return ("retry", "open_pull_request", "cancel")
     if situation == "merge_tries_used":
         if conflict:
@@ -209,9 +213,21 @@ def ranked(situation: str, facts: "Facts") -> tuple[str, ...]:
         return ("retry", "edit_issue", "cancel")
     if situation == "failed":
         # The task's own work stopped it: the move that lifts its cause comes first, and Retry follows it.
-        first = (facts.lift,) if facts.lift in MOVES and facts.lift != failures.RUN else ()
-        return (*first, "retry", "cancel")
+        return after_stop(facts)
+    if situation == "review_ended_by_cause":
+        # Its review loop stopped on a cause that left no review's findings: the same moves, Retry sending it back to
+        # review. A person may still start it over. Neither merge is offered: no review passed, and none left
+        # findings to merge with.
+        return after_stop(facts, "start_over")
     return ()
+
+
+def after_stop(facts: "Facts", *more: str) -> tuple[str, ...]:
+    """The moves for a task that stopped on a cause Muxxy takes no further step for (rules._ask_after_stop), ranked by
+    what lifts the cause (failures.Read.lift): the move that does, when one does, then Retry, which runs it again or
+    sends it back to review, then the others, then Cancel."""
+    first = (facts.lift,) if facts.lift in MOVES and facts.lift != failures.RUN else ()
+    return (*first, "retry", *more, "cancel")
 
 
 # The moves Muxxy may take itself at YOLO, each with the fact that says its tries are left. Merge and cancel are
@@ -219,29 +235,38 @@ def ranked(situation: str, facts: "Facts") -> tuple[str, ...]:
 TAKEN_AT_YOLO = ("retry_stronger", "retry", "resolve_and_merge")
 
 
+def _tries(facts: "Facts") -> dict[str, bool]:
+    """Whether each move Muxxy may take itself at YOLO has a try left. Each is one of the task's drives, which the Task
+    API caps, so a stronger model's fix rounds need drives left as well as their own tries."""
+    return {
+        "retry_stronger": facts.fix_again_left and facts.drives_left,
+        "retry": facts.drives_left,
+        "resolve_and_merge": facts.drives_left,
+    }
+
+
 def holds(facts: "Facts") -> bool:
     """Whether the task's cause still holds, so a new run would stop the same way: Muxxy waits for a system that is
     still down or for a change its run needs that has not merged, or only a person's step lifts it
-    (failures.Read.lift). A move Muxxy takes itself lifts it too."""
+    (failures.Read.lift). A move Muxxy takes itself lifts it too, while that move has a try left. Once it has tried,
+    the cause holds: a plain retry of Muxxy's own would stop the same way, as for checks that still fail after a
+    stronger model's fix rounds, which no retry of Muxxy's runs again."""
     if facts.lift == failures.WAIT:
         return bool(facts.outside) or facts.unmerged
-    return facts.lift not in (failures.RUN, *TAKEN_AT_YOLO)
+    if facts.lift == failures.RUN:
+        return False
+    return facts.lift not in TAKEN_AT_YOLO or not _tries(facts)[facts.lift]
 
 
 def taken_at_yolo(situation: str, facts: "Facts") -> str | None:
     """The first move offered for this stop that Muxxy may take itself at YOLO: a retry, a run again or a resolve
     and merge. It is named only while the move has tries left and its spend fits the goal's budget, and never while
-    the task's cause holds: a new run would stop the same way. Each of these moves is one of the task's drives, which
-    the Task API caps, so a stronger model's fix rounds need drives left as well as their own tries. A failed task's
+    the task's cause holds: a new run would stop the same way. Each move needs a try left (_tries). A failed task's
     move runs it again through the retry remedy (rules._first_move), so none is taken while the task policy turns
     that remedy off."""
     if not facts.fits_budget or holds(facts) or (facts.status == "failed" and not facts.retry_left):
         return None
-    tries = {
-        "retry_stronger": facts.fix_again_left and facts.drives_left,
-        "retry": facts.drives_left,
-        "resolve_and_merge": facts.drives_left,
-    }
+    tries = _tries(facts)
     for move in ranked(situation, facts):
         if move in TAKEN_AT_YOLO and tries[move]:
             return move
@@ -377,7 +402,13 @@ def _served(standing: dict | None, task: dict, autonomy: str | None = None) -> d
         return None
     owner = str(standing.get("owner") or "")
     situation = str(standing.get("situation") or "")
-    diagnosis = explain.diagnose(task, situation)
+    # A review that passed at the pull request's current commit has the card that asks for the merge, in the ask and
+    # once that ask is set aside (standing.for_tasks review_passed).
+    diagnosis = explain.diagnose(
+        task,
+        "review_clean_conflict" if standing.get("review_passed") else situation,
+        bool(standing.get("review_conflicts")),
+    )
     standing = {**standing, "step": step_of(owner, situation)}
     if owner == "outside" or (status == "queued" and (task.get("held") or {}).get("kind") == "outside"):
         return {**standing, "moves": [], "recommended": None, "diagnosis": diagnosis}
