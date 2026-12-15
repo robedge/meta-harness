@@ -4,7 +4,8 @@
 
 A planning run can name, in the `needs_repos` field of its last plan_summarized event, repos the goal's code
 links to. When `planning.collect` saves its plan, `take` keeps each name the goal lacks that the goal's owner can
-push to (`reach.offered`, `access == "write"`), matched whatever its case, and drops the rest. A sysadmin goal
+push to (`reach.offered`, `access == "write"`), matched whatever its case, and drops the rest. On a deployment
+with no GitHub sign-in, no owner has a connection of their own, so it keeps the registered ones instead. A sysadmin goal
 takes none, as its pick takes none (service.plan_one). The kept repos go after the goal's repos through
 `change_with`, so goal_changed records them with their reason, and one planning run starts that revises the
 saved plan, as Plan again does: the run reads them read-only at /repos/<owner>/<name> (goal_repos.run_repos) and
@@ -23,7 +24,7 @@ from typing import Any
 
 from meta_harness import db, github_user, goal_repos, owners
 from meta_harness.events.client import Events
-from meta_harness.planner import goal_changes, plan_pass, planning, plans, reach, store
+from meta_harness.planner import goal_changes, plan_pass, planning, plans, reach, repos, store
 from meta_harness.tasks.client import TaskClient
 
 log = logging.getLogger("meta_harness.planner")
@@ -41,6 +42,7 @@ def reason(goal: dict[str, Any]) -> str:
 
 async def kept(goal: dict[str, Any], named: list[str]) -> list[str]:
     """The named repos the goal lacks that its owner can push to, each once and spelled as the code host lists it.
+    On a deployment with no GitHub sign-in, where no owner has a connection of their own, the registered ones.
 
     Raises:
         github_user.GitHubUserError: The owner's GitHub connection cannot be read.
@@ -49,6 +51,9 @@ async def kept(goal: dict[str, Any], named: list[str]) -> list[str]:
     wanted = [name for name in named if name.lower() not in has]
     if not wanted or not goal.get("repos") or owners.for_sysadmin(goal):
         return []
+    if github_user.settings() is None:
+        # The deployment's own access works in the registry, as a goal's repos are checked then (reach.own_access).
+        return list(dict.fromkeys(listed.name for name in wanted if (listed := repos.get(name))))
     found = await reach.offered(owners.owner_of(goal))
     writable = {str(r["name"]).lower(): str(r["name"]) for r in found.get("repos") or [] if r.get("access") == "write"}
     return list(dict.fromkeys(writable[name.lower()] for name in wanted if name.lower() in writable))

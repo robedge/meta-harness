@@ -1,6 +1,7 @@
 # Created by the meta-harness in run t-6d6cecd00e04:run-1 on harness:local-lean/cli-claude:opus.
 
-"""A plan that names repos the goal's code links to adds the ones its owner can push to, then plans again."""
+"""A plan that names repos the goal's code links to adds the ones its owner can push to, then plans again. On a
+deployment with no GitHub sign-in it adds the registered ones."""
 
 import asyncio
 
@@ -13,6 +14,7 @@ from .test_planner import OPERATOR, migrated, registry  # noqa: F401
 from .test_planning import REPO, _feature, draft, world  # noqa: F401
 
 LINKED = "davecthomas/linked-api"
+REGISTERED = "davecthomas/ai-api-unified"
 READ_ONLY = "davecthomas/read-only"
 EDITED = "davecthomas/edited"
 
@@ -35,7 +37,14 @@ def meanwhile(monkeypatch):
 
 
 @pytest.fixture
-def offered(monkeypatch):
+def signed_in(monkeypatch):
+    """A deployment where each person signs in to GitHub, so a goal's owner has a connection of their own."""
+    for name in github_user.ENV:
+        monkeypatch.setenv(name, "set")
+
+
+@pytest.fixture
+def offered(monkeypatch, signed_in):
     """The owner's repos as GitHub lists them; each call records whose were read."""
     asked: list[str] = []
 
@@ -87,7 +96,7 @@ def test_a_run_that_names_nothing_new_starts_no_planning_run(world, offered):  #
     assert offered == [], "nothing new to check, so GitHub is not read"
 
 
-def test_a_failed_read_of_the_owners_github_keeps_the_plan_and_adds_nothing(world, monkeypatch):  # noqa: F811
+def test_a_failed_read_of_the_owners_github_keeps_the_plan_and_adds_nothing(world, monkeypatch, signed_in):  # noqa: F811
     client, events, _, tasks = world
 
     async def refused(identity, transport=None):
@@ -100,6 +109,24 @@ def test_a_failed_read_of_the_owners_github_keeps_the_plan_and_adds_nothing(worl
 
     assert after["repos"] == [REPO] and after["plan_task_id"] is None
     assert len(_runs(tasks, goal)) == 1
+
+
+def test_with_no_github_sign_in_a_named_registered_repo_is_added_without_reading_github(world, monkeypatch, registry):  # noqa: F811
+    client, events, _, tasks = world
+    for name in github_user.ENV:
+        monkeypatch.delenv(name, raising=False)
+
+    async def unread(identity, transport=None):
+        raise AssertionError("no one has a GitHub connection to read")
+
+    monkeypatch.setattr(reach, "offered", unread)
+    goal = _feature(client)
+
+    after = _ended(client, events, tasks, goal, [REGISTERED.upper(), LINKED])
+
+    assert after["repos"] == [REPO, REGISTERED], "only the registered one: the deployment works in no other"
+    _, again = _runs(tasks, goal)
+    assert again["external_ref"].endswith(":repos") and again["reads"] == [REGISTERED]
 
 
 def test_a_sysadmin_goal_takes_no_repos(world, offered):  # noqa: F811

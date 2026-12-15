@@ -1255,7 +1255,8 @@ in the `needs_repos` field of its last `plan_summarized` event (`plans.latest_ne
 writing pass ran since the goal was read, and a person may have changed it meanwhile. So an edit to the goal's
 repos made then stands. A met or canceled goal takes nothing. `take` keeps each name the goal lacks that the
 owner can push to: `reach.offered` lists it for the owner with `write` access, matched whatever its case. It
-drops the rest. A sysadmin goal takes none. The kept repos go after the goal's repos through `change_with`, each
+drops the rest. On a deployment with no GitHub sign-in, no owner has a connection of their own, so `take` keeps
+the names in the repo registry instead, as a goal's repos are checked there. A sysadmin goal takes none. The kept repos go after the goal's repos through `change_with`, each
 with the reason "A plan found code in <first repo> that links to it." One planning run then starts that revises
 the saved plan, as Plan again does, so it reads the new repos at `/repos/<owner>/<name>` and can write tasks for
 them. Its `external_ref` ends in `:repos`, which `planning_spend` counts as the planner's own. On a watching
