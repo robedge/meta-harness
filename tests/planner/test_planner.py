@@ -1558,6 +1558,7 @@ def test_available_repos_are_the_installed_ones_the_registry_lacks(parts):
     assert shown == {
         "repos": [{"name": "davecthomas/new-thing", "private": True}],
         "install_urls": ["https://github.com/apps/mh/installations/new"],
+        "as_person": False,
     }
 
 

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Anchor, Badge, Button, Group, Modal, Paper, Select, Stack, Table, Text, Textarea } from "@mantine/core";
+import { Anchor, Badge, Button, Code, Group, Modal, Paper, Select, Stack, Table, Text, Textarea } from "@mantine/core";
 import { IconPlus, IconTrash } from "@tabler/icons-react";
 import { api } from "../../api";
 import { InlineField } from "../../components/InlineField";
@@ -66,12 +66,18 @@ export function ReposView({ staging: s }: { staging: Staging }) {
       Add repository
     </Button>
   );
-  const installLine = install.length > 0 && (
+  // On one machine with no GitHub App, the list is what the person's own GitHub sign-in can push to.
+  const personLine = available?.as_person && (
+    <Text size="sm" c="dimmed">
+      Muxxy uses your GitHub sign-in on this machine (<Code>gh</Code>) and offers the repositories it can push to.
+    </Text>
+  );
+  const installLine = personLine || (install.length > 0 && (
     <Text size="sm" c="dimmed">
       A repository that is not offered needs the GitHub App installed on it:{" "}
       {install.map((url) => <Anchor key={url} href={url} target="_blank" size="sm">install the App</Anchor>)}, then reload this page.
     </Text>
-  );
+  ));
 
   const checksField = (name: string, r: any) => (
     <InlineField
@@ -105,7 +111,7 @@ export function ReposView({ staging: s }: { staging: Staging }) {
     <Stack gap="sm">
       {unlisted && (
         <Text size="sm" c="orange">
-          Muxxy could not list the GitHub App's repositories, so you cannot add one now: {unlisted}. {READS_AGAIN} If it
+          Muxxy could not list the repositories you can add, so you cannot add one now: {unlisted}. {READS_AGAIN} If it
           keeps failing, <Anchor component={Link} to="/sysadmin/logs?q=GitHub%20App&minutes=60" size="sm">Sysadmin, Logs</Anchor> has
           the warning that says why.
         </Text>

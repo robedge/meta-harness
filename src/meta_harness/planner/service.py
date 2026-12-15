@@ -69,6 +69,7 @@ from meta_harness.config import programs as config_programs
 from meta_harness.config import kinds
 from meta_harness.config import store as config_store
 from meta_harness.config.kinds import ConfigError, sandbox_ceiling
+from meta_harness import github_app
 from meta_harness.github_app import GitHubApps
 from meta_harness import code_hosts
 from meta_harness.run_service import base_failures
@@ -527,7 +528,7 @@ def create_app(
     name = titler or drafting.title_goal
     # The GitHub Apps, to list the repos they are installed on: the tracker's, else the environment's.
     github = tracker.adapter("github") if hasattr(tracker, "adapter") else tracker
-    apps = apps or getattr(github, "apps", None) or GitHubApps()
+    apps = apps or getattr(github, "apps", None) or github_app.access()
 
     async def title_one(goal: dict) -> None:
         """Give a goal with no title one its model writes. A failure leaves it untitled, and the console shows
@@ -1923,9 +1924,8 @@ def create_app(
         try:
             installed = await apps.installed()
         except Exception as err:  # noqa: BLE001 - say why; the page still lists the registry
-            raise errors.OutsideError(
-                f"could not list the GitHub Apps' repos: {err}. Reload the page to try again"
-            ) from err
+            whose = "your GitHub repos" if isinstance(apps, github_app.PersonLogin) else "the GitHub Apps' repos"
+            raise errors.OutsideError(f"could not list {whose}: {err}. Reload the page to try again") from err
         registered = {name.lower() for name in repos.registry()}
         return {
             "repos": sorted(
@@ -1936,7 +1936,8 @@ def create_app(
                 ),
                 key=lambda r: r["name"].lower(),
             ),
-            "install_urls": sorted({r["install_url"] for r in installed}),
+            "install_urls": sorted({r["install_url"] for r in installed} - {""}),
+            "as_person": isinstance(apps, github_app.PersonLogin),
         }
 
     def starts_with(scheme: str, spec: Any, site: dict | None, who: str) -> dict[str, str]:

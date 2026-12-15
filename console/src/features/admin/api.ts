@@ -412,5 +412,5 @@ export const adminApi = {
   reviewers: (days: number) => read<{ since: string; until: string; reviewers: ReviewerRow[] }>("/v1/reviewers" + query({ days }), { on: ["task"] }),
   // The names of the checks on the newest commit of a repo's default branch: what its deploy check is picked from.
   repoChecks: (repo: string) => read<{ repo: string; checks: string[] }>(`/v1/repos/${repo}/checks`, { on: ["repo"] }),
-  reposAvailable: () => read<{ repos: { name: string; private: boolean }[]; install_urls: string[] }>("/v1/repos/available", { on: ["account", "repo"] }),
+  reposAvailable: () => read<{ repos: { name: string; private: boolean }[]; install_urls: string[]; as_person?: boolean }>("/v1/repos/available", { on: ["account", "repo"] }),
 };

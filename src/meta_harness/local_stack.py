@@ -25,7 +25,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from meta_harness import environment, errors
+from meta_harness import environment, errors, github_app
 from meta_harness.local_clis import detect
 from meta_harness.run_service.paths import REPO_ROOT
 
@@ -328,6 +328,17 @@ def build_console(env: dict[str, str]) -> None:
     _run([npm, "run", "build", "--silent"], env, "build the console", console)
 
 
+def github_said(env: dict[str, str]) -> str:
+    """One line on how Muxxy reaches GitHub here: the App the settings name, or the person's own sign-in."""
+    if env.get("MH_GITHUB_APPS", "").strip():
+        return "GitHub: the GitHub App in MH_GITHUB_APPS"
+    try:
+        github_app.check_login()
+    except github_app.NoLogin as err:
+        return f"GitHub: {err}"
+    return "GitHub: your sign-in in gh"
+
+
 def open_console(address: str) -> bool:
     """Opens the console in the person's browser, so a launch ends on the page and not on an address to copy.
     A machine with no browser to open is not a failure: the address was already said."""
@@ -364,6 +375,7 @@ def run(port: int = 8300, show: bool = True) -> int:
         stack.wait_for("worker", worker, lambda: b"[worker] polling" in worker_log.read_bytes()[seen:])
         for status in detect.check_all(fresh=True):
             _say(f"{status.label}: ready, {status.version}" if status.state == detect.READY else status.said)
+        _say(github_said(env))
         _say(f"Muxxy is running at http://{HOST}:{port}. Logs are in {STACK}. Press Ctrl-C to stop it.")
         if show:
             open_console(f"http://{HOST}:{port}")

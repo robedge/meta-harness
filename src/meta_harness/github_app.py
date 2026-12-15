@@ -14,6 +14,8 @@ No token is ever written to disk.
 
 import asyncio
 import base64
+import shutil
+import subprocess
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -27,6 +29,7 @@ from meta_harness.said import capped
 import jwt
 from meta_harness import errors
 from meta_harness import environment
+from meta_harness.local_clis import tools as local_tools
 
 API = "https://api.github.com"
 # Refresh a cached token this long before GitHub expires it.
@@ -230,6 +233,129 @@ class GitHubApps:
         token = await self.token(repo, permissions)
         async with self._client(f"token {token}") as http:
             return await _call(http, method, path, **kwargs)
+
+
+class NoLogin(AppNotSet):
+    """The person at the machine has no GitHub sign-in Muxxy can use: they sign in, or set a GitHub App."""
+
+
+# The GitHub command line program, whose sign-in a run on one machine uses.
+LOGIN_PROGRAM = "gh"
+LOGIN_SECONDS = 20
+# How long a sign-in read from the program is used before it is read again.
+LOGIN_KEPT_SECONDS = 300
+# The most pages of the person's repos listed for Add repository, 100 to a page.
+LOGIN_REPO_PAGES = 10
+HOW_TO_SIGN_IN = "Run `gh auth login` in a terminal, or set MH_GITHUB_APPS to use a GitHub App"
+
+
+def _login(argv: list[str]) -> str:
+    """What one command of the GitHub program prints, both streams: its sign-in's token or its status.
+
+    Raises:
+        NoLogin: The program is not installed, did not answer, or has no sign-in.
+    """
+    program = shutil.which(LOGIN_PROGRAM, path=environment.PATH() or None)
+    if program is None:
+        raise NoLogin(f"Muxxy uses your GitHub sign-in on this machine, and `gh` is not installed. {HOW_TO_SIGN_IN}")
+    try:
+        ran = subprocess.run(
+            [program, *argv],
+            capture_output=True,
+            text=True,
+            timeout=LOGIN_SECONDS,
+            stdin=subprocess.DEVNULL,
+            env=environment.for_child(),
+        )
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise NoLogin(f"Muxxy could not ask `gh` for your GitHub sign-in: {err}. {HOW_TO_SIGN_IN}") from err
+    if ran.returncode != 0:
+        raise NoLogin(f"Muxxy uses your GitHub sign-in on this machine, and `gh` has none. {HOW_TO_SIGN_IN}")
+    return ran.stdout + ran.stderr
+
+
+def check_login() -> None:
+    """Raises NoLogin, with what to do, unless the GitHub program holds a sign-in."""
+    _login(["auth", "token"])
+
+
+class PersonLogin(GitHubApps):
+    """GitHub as the person at the machine, for a run on one machine with no GitHub App set
+    (docs/technical-design.md, "Running on one machine").
+
+    Every call uses the sign-in the GitHub command line program holds, so Muxxy reaches the repos the person
+    can and asks for no App to be created or installed. The token is read from the program when needed, kept
+    in memory for five minutes and never written anywhere. A permission asked of a token is not narrowed: the
+    sign-in has the person's whole access.
+    """
+
+    def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
+        super().__init__({}, transport)
+        self._kept: tuple[str, float] | None = None
+
+    def app_for(self, repo: str) -> AppConfig:
+        """Nothing to refuse: the person's sign-in covers every owner, and GitHub says which repos it reaches."""
+        return AppConfig(repo.split("/", 1)[0].lower(), "", Path())
+
+    def _token(self) -> str:
+        if self._kept and self._kept[1] > time.time():
+            return self._kept[0]
+        token = _login(["auth", "token"]).strip().splitlines()[0:1]
+        if not token:
+            raise NoLogin(f"Muxxy uses your GitHub sign-in on this machine, and `gh` has none. {HOW_TO_SIGN_IN}")
+        self._kept = (token[0].strip(), time.time() + LOGIN_KEPT_SECONDS)
+        return self._kept[0]
+
+    async def token(self, repo: str, permissions: dict[str, str]) -> str:
+        """The person's token, whatever the repo and the permissions."""
+        return await asyncio.to_thread(self._token)
+
+    async def may(self, repo: str, permission: str) -> bool:
+        """Whether the sign-in may write this. Only a workflow file needs a scope of its own, which the program
+        asks for when a person signs in; a sign-in that lists no scopes is taken not to have it."""
+        if permission != "workflows":
+            return True
+        said = await asyncio.to_thread(_login, ["auth", "status"])
+        return any("scopes" in line.lower() and "workflow" in line for line in said.splitlines())
+
+    async def pages(self) -> dict[str, str]:
+        """No App, so no App's page."""
+        return {}
+
+    async def granted(self) -> dict[str, dict[str, str]]:
+        """No App, so no installation's grants."""
+        return {}
+
+    async def installed(self) -> list[dict[str, Any]]:
+        """The repos the person can push to, newest work first: what Add repository offers. Each entry is
+        {name, private, install_url}, with no page to install anything.
+
+        Raises:
+            GitHubAppError: The sign-in is missing or GitHub refused the read, so the page says why.
+        """
+        found: list[dict[str, Any]] = []
+        token = await asyncio.to_thread(self._token)
+        async with self._client(f"token {token}") as http:
+            for page in range(1, LOGIN_REPO_PAGES + 1):
+                batch = await _call(
+                    http, "GET", "/user/repos", params={"per_page": 100, "page": page, "sort": "pushed"}
+                )
+                found += [
+                    {"name": r["full_name"], "private": r.get("private", False), "install_url": ""}
+                    for r in batch or []
+                    if (r.get("permissions") or {}).get("push") and not r.get("archived")
+                ]
+                if len(batch or []) < 100:
+                    break
+        return found
+
+
+def access(transport: httpx.AsyncBaseTransport | None = None) -> GitHubApps:
+    """How this deployment reaches GitHub when a goal acts as no person: its GitHub Apps, or on one machine
+    with no App set, the sign-in of the person at it."""
+    if local_tools.enabled() and not environment.MH_GITHUB_APPS().strip():
+        return PersonLogin(transport)
+    return GitHubApps(transport=transport)
 
 
 def client(auth: str, transport: httpx.AsyncBaseTransport | None = None) -> remote.Remote:

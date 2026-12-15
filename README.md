@@ -462,6 +462,9 @@ command instead of the last two:
 uv run mh local           # the database, Temporal, every service, a worker and the console
 ```
 
+For GitHub it uses your own sign-in: run `gh auth login` once, and Repos, Settings offers the repositories you can
+push to. No GitHub App is needed unless you set `MH_GITHUB_APPS`.
+
 It opens the console in your browser when everything is up; `--no-open` leaves that out. To keep the console in a
 window of its own, install it from the browser: "Install Muxxy" in Chrome or Edge, "Add to Dock" in Safari.
 

@@ -450,6 +450,14 @@ production deployment never sets it, so nothing here changes how the cloud runs.
   Ctrl-C stops what it started. The console's web app manifest lets a browser install it as an app with a window
   of its own.
 
+**GitHub without an App.** With `MH_GITHUB_APPS` unset, a local deployment reaches GitHub as the person at the
+machine (`github_app.PersonLogin`, chosen by `github_app.access`): every clone, push, pull request, review comment
+and merge uses the sign-in the `gh` program holds. The token is read from `gh` when needed, kept in memory for five
+minutes and written nowhere. Add repository offers the repos that sign-in can push to. A pull request is opened by
+the person's account, and a workflow file is pushed only when the sign-in has the `workflow` scope. With no sign-in,
+the page and the failed task say to run `gh auth login`. A deployment that sets `MH_GITHUB_APPS` uses its Apps as
+before, and so does every deployment that is not local.
+
 **What a local run does not have:**
 
 - **No sandbox.** The tool runs as the person, with their files, network and logins. The rule that a run holds no

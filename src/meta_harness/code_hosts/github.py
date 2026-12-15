@@ -346,7 +346,7 @@ def _action_files(tree: set[str], folder: str, used: str) -> list[str]:
 @cache
 def apps() -> GitHubApps:
     """One GitHubApps per process, so its installation tokens are cached across activities."""
-    return GitHubApps()
+    return github_app.access()
 
 
 # Where a repo's workflow files are. GitHub runs a changed one as soon as it is pushed, with the repo's secrets.

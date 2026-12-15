@@ -11,6 +11,7 @@ from typing import Any
 
 from meta_harness import outbound
 from meta_harness import acting
+from meta_harness import github_app
 from meta_harness.github_app import GitHubAppError, GitHubApps
 from meta_harness.code_hosts import CodeHostSettingError, app_failed
 from meta_harness.issue_text import acceptance_checks, issue_paths
@@ -129,7 +130,7 @@ class GitHubTracker:
         label: Callable[[], str] = configured_label,
         spacer: Spacer | None = None,
     ) -> None:
-        self.apps = apps or GitHubApps()
+        self.apps = apps or github_app.access()
         # Shared by a turn's searches: the label watch hands the turn's spacer in.
         self.spacer = spacer or Spacer()
         self.label = label

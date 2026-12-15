@@ -391,7 +391,7 @@ test("a read-only view of the repositories reads neither the App's repositories 
   expect(screen.getAllByText("deploy").length).toBeGreaterThan(0);
   await new Promise((resolve) => setTimeout(resolve, 20));
   expect(asked.filter((url) => url === "/v1/repos/available" || url.endsWith("/checks"))).toEqual([]);
-  expect(screen.queryByText(/could not list the GitHub App's repositories/)).toBeNull();
+  expect(screen.queryByText(/could not list the repositories you can add/)).toBeNull();
   expect(screen.queryByText(/Only an admin can list them/)).toBeNull();
 });
 
