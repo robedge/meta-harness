@@ -143,3 +143,34 @@ def test_the_console_opens_in_the_browser_and_a_machine_without_one_is_no_failur
 
     monkeypatch.setattr(local_stack.webbrowser, "open", none)
     assert local_stack.open_console("http://127.0.0.1:8300") is False
+
+
+def test_the_console_is_built_again_when_its_source_changed_and_not_otherwise(tmp_path, monkeypatch, capsys):
+    console = tmp_path / "console"
+    (console / "dist").mkdir(parents=True)
+    (console / "dist" / "index.html").write_text("old")
+    ran: list[str] = []
+    monkeypatch.setattr(local_stack, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(local_stack, "program", lambda name, more=(): "npm")
+    monkeypatch.setattr(local_stack, "_run", lambda argv, env, what, cwd=None: ran.append(what))
+    monkeypatch.setattr(local_stack, "console_source", lambda: "tree-1")
+
+    # A build with no note of its source is built again once, and the note is left.
+    local_stack.build_console({})
+    assert ran == ["install the console's packages", "build the console"]
+    assert (console / "dist" / local_stack.BUILT_FROM).read_text().strip() == "tree-1"
+
+    ran.clear()
+    local_stack.build_console({})
+    assert ran == []
+
+    monkeypatch.setattr(local_stack, "console_source", lambda: "tree-2")
+    local_stack.build_console({})
+    assert ran == ["install the console's packages", "build the console"]
+    assert "its source changed" in capsys.readouterr().out
+
+    # Git cannot say: the build that is there stays.
+    ran.clear()
+    monkeypatch.setattr(local_stack, "console_source", lambda: "")
+    local_stack.build_console({})
+    assert ran == []

@@ -32,6 +32,8 @@ from meta_harness.run_service.paths import REPO_ROOT
 STACK = REPO_ROOT / "stack"
 HOST = "127.0.0.1"
 POSTGRES_PORT = 5444
+# In the console's build: the source it was built from, so a pull is seen (build_console).
+BUILT_FROM = ".built-from"
 TEMPORAL_PORT = 7233
 # Each service and its port, in the order started: the edge last, since it forwards to the others.
 SERVICES = (("events", 8301), ("tasks", 8302), ("planner", 8303), ("scheduler", 8304), ("edge", 8300))
@@ -308,24 +310,49 @@ def start_temporal(stack: Stack) -> None:
     _say(f"Temporal on {address}")
 
 
+def console_source() -> str:
+    """What names the console's source as it is committed: git's name for the `console` folder. Empty when git
+    cannot say, so a build that exists is kept."""
+    try:
+        ran = subprocess.run(
+            ["git", "rev-parse", "HEAD:console"], cwd=REPO_ROOT, capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return ran.stdout.strip() if ran.returncode == 0 else ""
+
+
 def build_console(env: dict[str, str]) -> None:
-    """Builds the console when it has no build. One that is built stays as it is: `make console` rebuilds it.
+    """Builds the console when it has no build, or its source changed since the build was made: after a pull,
+    the page is the new one. A build made another way, with no note of its source, is built again once.
 
     Raises:
         CannotStart: npm is not installed, or the build failed.
     """
     console = REPO_ROOT / "console"
-    if (console / "dist" / "index.html").is_file():
+    built = (console / "dist" / "index.html").is_file()
+    note = console / "dist" / BUILT_FROM
+    source = console_source()
+    if built and (not source or (note.is_file() and note.read_text().strip() == source)):
         return
     npm = program("npm")
     if not npm:
+        if built:
+            _say("the console's source changed and npm is not installed to build it again, so the page is the old one")
+            return
         raise CannotStart(
             "The console is not built, and npm is not installed to build it.",
             "Install Node 22 or newer, then run mh local again.",
         )
-    _say("building the console, which takes a minute the first time")
+    _say(
+        "building the console again, since its source changed"
+        if built
+        else "building the console, which takes a minute the first time"
+    )
     _run([npm, "ci", "--no-audit", "--no-fund", "--silent"], env, "install the console's packages", console)
     _run([npm, "run", "build", "--silent"], env, "build the console", console)
+    if source:
+        note.write_text(source + "\n")
 
 
 def github_said(env: dict[str, str]) -> str:

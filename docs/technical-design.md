@@ -445,7 +445,7 @@ production deployment never sets it, so nothing here changes how the cloud runs.
 - **The launcher** (`local_stack.py`): `mh local` keeps Postgres and the Temporal dev server in two
   Docker containers (`compose.yaml`): the first launch makes them, and every later launch starts one that is not
   running. The containers and their data stay when the command stops. A machine without Docker uses Postgres's
-  own programs and the `temporal` program. It then applies the migrations, builds the console when it has no build, then
+  own programs and the `temporal` program. It then applies the migrations, builds the console when it has no build or its source changed since the build, then
   starts the five services and one worker, and opens the console in the browser (`--no-open` leaves that out).
   Ctrl-C stops what it started. The console's web app manifest lets a browser install it as an app with a window
   of its own.
