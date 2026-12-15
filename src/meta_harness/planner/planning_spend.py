@@ -21,7 +21,7 @@ goal once planned itself again every minute, each run recorded as its owner's, s
 none of them (VL-15333).
 
 A run is the planner's own when its external ref says so: `...:continue`, `...:resizeN`, `...:reviewN`,
-`plan-fix:...`, `plan-review:...`. A review an operator asks for is `plan-review-asked:...`, and is theirs.
+`...:later`, `...:repos` (linked_repos.py), `plan-fix:...`, `plan-review:...`. A review an operator asks for is `plan-review-asked:...`, and is theirs.
 """
 
 import re
@@ -38,7 +38,7 @@ PLANNING_TYPES = ("plan",)
 # The most planning runs one goal may start in an hour. Its plan, its resize rounds, its reviews and their
 # revisions come to under ten, and a person asks for a few more.
 MAX_RUNS_AN_HOUR = 20
-_UNASKED = re.compile(r"(:continue|:resize\d+|:review\d+|:later)$|^plan-fix:|^plan-review:")
+_UNASKED = re.compile(r"(:continue|:resize\d+|:review\d+|:later|:repos)$|^plan-fix:|^plan-review:")
 # The run that plans a goal's later work (later_work.ref).
 _LATER = re.compile(r":later$")
 

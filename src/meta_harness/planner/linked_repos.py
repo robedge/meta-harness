@@ -9,6 +9,8 @@ takes none, as its pick takes none (service.plan_one). The kept repos go after t
 `change_with`, so goal_changed records them with their reason, and one planning run starts that revises the
 saved plan, as Plan again does: the run reads them read-only at /repos/<owner>/<name> (goal_repos.run_repos) and
 can write tasks for them. A run that adds nothing starts no run, so the goal's repos only grow and the chain ends.
+`take` reads the goal again before it adds anything, so a person's edit made while the plan was collected stands,
+and a goal met or canceled meanwhile takes nothing.
 
 A failed read of the owner's GitHub connection, or a change the store refuses, is logged once and leaves the
 saved plan as it is.
@@ -19,9 +21,9 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from meta_harness import github_user, goal_repos, owners
+from meta_harness import db, github_user, goal_repos, owners
 from meta_harness.events.client import Events
-from meta_harness.planner import planning, plans, reach, store
+from meta_harness.planner import goal_changes, plan_pass, planning, plans, reach, store
 from meta_harness.tasks.client import TaskClient
 
 log = logging.getLogger("meta_harness.planner")
@@ -52,6 +54,12 @@ async def kept(goal: dict[str, Any], named: list[str]) -> list[str]:
     return list(dict.fromkeys(writable[name.lower()] for name in wanted if name.lower() in writable))
 
 
+def current(goal_id: str) -> dict[str, Any]:
+    """The goal as the store holds it now."""
+    with db.session(autocommit=True) as conn:
+        return store.get(conn, goal_id)
+
+
 async def take(
     goal: dict[str, Any],
     plan: dict[str, Any],
@@ -60,10 +68,17 @@ async def take(
     events: Events,
     change_with: Callable[..., tuple[dict, dict]],
     issues_of: Callable[[dict], Awaitable[list]],
-) -> bool:
+) -> tuple[bool, dict[str, Any]]:
     """Adds the repos the planning task `task_id`, whose run wrote `plan`, named and the goal may take, then starts
-    one planning run that revises `plan` to read them. Returns whether that run started. A paused goal takes the repos and gets no
-    run, since no task of a paused goal starts: Plan again reads them."""
+    one planning run that revises `plan` to read them. Returns whether that run started, and the goal as it is now,
+    for the steps after it.
+
+    The goal is read again first: sizing and the writing pass ran since the caller read it, and a person may have
+    changed its repos or closed it meanwhile. A met or canceled goal takes nothing. A goal whose plan is not being
+    made (plan_pass.planning), such as a paused one, takes the repos and gets no run: Plan again reads them."""
+    goal = await asyncio.to_thread(current, goal["id"])
+    if goal.get("status") in goal_changes.CLOSED:
+        return False, goal
     named = await asyncio.to_thread(needs_repos, events, task_id)
     try:
         added = await kept(goal, named)
@@ -74,9 +89,9 @@ async def take(
             err,
             extra={"problem": "outside"},
         )
-        return False
+        return False, goal
     if not added:
-        return False
+        return False, goal
     why = reason(goal)
     try:
         goal, _ = await asyncio.to_thread(
@@ -90,9 +105,9 @@ async def take(
         log.warning(
             "goal %s: the repos its plan links to were not added: %s", goal["id"], err, extra={"problem": "work"}
         )
-        return False
-    if goal.get("status") == "paused":
-        return False
+        return False, goal
+    if not plan_pass.planning(goal):
+        return False, goal
     try:
         await planning.start(
             goal,
@@ -116,5 +131,5 @@ async def take(
             err,
             extra={"problem": "work"},
         )
-        return False
-    return True
+        return False, goal
+    return True, goal
