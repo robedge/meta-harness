@@ -462,6 +462,9 @@ command instead of the last two:
 uv run mh local           # the database, Temporal, every service, a worker and the console
 ```
 
+It opens the console in your browser when everything is up; `--no-open` leaves that out. To keep the console in a
+window of its own, install it from the browser: "Install Muxxy" in Chrome or Edge, "Add to Dock" in Safari.
+
 It finds Claude Code, Codex and Cursor on your machine and runs tasks and model calls on the ones that are signed
 in. It needs Docker and Node. The first launch makes two containers, Postgres and Temporal, and every later
 launch starts one that is not running. Configuration, AI models shows each tool's state.

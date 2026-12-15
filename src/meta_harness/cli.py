@@ -63,7 +63,8 @@ def migrate() -> None:
 
 @main.command()
 @click.option("--port", default=8300, show_default=True, help="The port the console is served on.")
-def local(port: int) -> None:
+@click.option("--open/--no-open", "show", default=True, show_default=True, help="Open the console in your browser.")
+def local(port: int, show: bool) -> None:
     """Run Muxxy on this machine: its database, Temporal, every service, a worker and the console.
 
     Tasks and model calls run on the coding tools installed here (Claude Code, Codex, Cursor), signed in as you.
@@ -71,7 +72,7 @@ def local(port: int) -> None:
     """
     from meta_harness import local_stack
 
-    raise SystemExit(local_stack.run(port))
+    raise SystemExit(local_stack.run(port, show))
 
 
 @main.group()

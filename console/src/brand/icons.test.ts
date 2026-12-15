@@ -16,6 +16,8 @@ const manifestText = Object.values(
 interface Manifest {
   name: string;
   short_name: string;
+  start_url: string;
+  display: string;
   background_color: string;
   icons: { src: string; sizes: string; type: string; purpose?: string }[];
 }
@@ -54,6 +56,12 @@ describe("site.webmanifest", () => {
     expect(manifest?.name).toBe("Muxxy");
     expect(manifest?.short_name).toBe("Muxxy");
     expect(manifest?.background_color).toBe("#0a0a14");
+  });
+
+  // A browser offers to install the console as an app of its own only with both.
+  test("opens at the console's first page, in a window of its own", () => {
+    expect(manifest?.start_url).toBe("/");
+    expect(manifest?.display).toBe("standalone");
   });
 
   test("lists a 192 and a 512 pixel icon and a maskable one", () => {

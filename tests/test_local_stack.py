@@ -130,3 +130,16 @@ def test_the_compose_file_holds_both_containers_and_temporal_listens_on_this_mac
     assert {"postgres", "temporal"} <= set(held["services"])
     assert held["services"]["temporal"]["ports"] == ["127.0.0.1:${MH_TEMPORAL_PORT:-7233}:7233"]
     assert "@sha256:" in held["services"]["temporal"]["image"]
+
+
+def test_the_console_opens_in_the_browser_and_a_machine_without_one_is_no_failure(monkeypatch):
+    opened: list[str] = []
+    monkeypatch.setattr(local_stack.webbrowser, "open", lambda address: opened.append(address) or True)
+    assert local_stack.open_console("http://127.0.0.1:8300") is True
+    assert opened == ["http://127.0.0.1:8300"]
+
+    def none(address: str) -> bool:
+        raise local_stack.webbrowser.Error("no browser")
+
+    monkeypatch.setattr(local_stack.webbrowser, "open", none)
+    assert local_stack.open_console("http://127.0.0.1:8300") is False

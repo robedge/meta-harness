@@ -20,6 +20,7 @@ import socket
 import subprocess
 import sys
 import time
+import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -327,8 +328,17 @@ def build_console(env: dict[str, str]) -> None:
     _run([npm, "run", "build", "--silent"], env, "build the console", console)
 
 
-def run(port: int = 8300) -> int:
-    """Starts Muxxy on this machine and waits. Returns the exit code: 0 after Ctrl-C, 1 when it could not start
+def open_console(address: str) -> bool:
+    """Opens the console in the person's browser, so a launch ends on the page and not on an address to copy.
+    A machine with no browser to open is not a failure: the address was already said."""
+    try:
+        return webbrowser.open(address)
+    except webbrowser.Error:
+        return False
+
+
+def run(port: int = 8300, show: bool = True) -> int:
+    """Starts Muxxy on this machine, opens the console in the browser when `show` is set, and waits. Returns the exit code: 0 after Ctrl-C, 1 when it could not start
     or one of its parts stopped."""
     STACK.mkdir(exist_ok=True)
     given = {**dot_env(REPO_ROOT / ".env"), **environment.for_child()}
@@ -355,6 +365,8 @@ def run(port: int = 8300) -> int:
         for status in detect.check_all(fresh=True):
             _say(f"{status.label}: ready, {status.version}" if status.state == detect.READY else status.said)
         _say(f"Muxxy is running at http://{HOST}:{port}. Logs are in {STACK}. Press Ctrl-C to stop it.")
+        if show:
+            open_console(f"http://{HOST}:{port}")
         while True:
             time.sleep(1)
             ended = next(((name, child) for name, child in stack.children if child.poll() is not None), None)
