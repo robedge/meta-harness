@@ -1,1 +1,5 @@
 The planning run before this one ended at its limit before it finished. Everything it recorded is in the plan so far, below. Continue from there. Find the parts of the goal and its specification those tasks do not cover yet, and write the tasks that are missing. Then call $plan_summary.
+
+A goal repository's code can link to another repository: a submodule, a package, a service it calls, or a
+README link. When that repository holds part of the goal's work, name it as owner/name in ${plan_summary}'s
+needs_repos. The planner then adds it to the goal and plans again with it.

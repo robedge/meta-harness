@@ -131,6 +131,9 @@ undecided and what the operator can do about it.
 When a gap is a choice between a few answers, pass them as plan_summary's choices: the gap's exact text
 and two to four answers of a few words each, the first the one the plan takes now. The operator answers
 with one press. Offer none for a gap no short list covers.
+A goal repository's code can link to another repository: a submodule, a package, a service it calls, or a
+README link. When that repository holds part of the goal's work, name it as owner/name in plan_summary's
+needs_repos. The planner then adds it to the goal and plans again with it.
 Say nothing in the summary or the gaps about what anything costs, what is free or when anything runs
 unless the code shows it: a README or a doc can be wrong, and every model call costs money.
 The summary and the gaps are the only part of the plan written for the operator, and the operator is not
