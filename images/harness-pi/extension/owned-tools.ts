@@ -23,7 +23,8 @@
  * `plan_issue` and `plan_summary` are the rest of a planning run's tools, and come with `create_issue`. The
  * first records the run's decision on an issue its goal already has (keep it, split it into drafts, or leave it
  * out), reported in an `issue_planned` event. The second records how the plan reaches the goal and what it does
- * not cover, reported in a `plan_summarized` event. Neither writes anywhere else.
+ * not cover, and any repos outside the goal that hold part of its work, reported in a `plan_summarized` event.
+ * Neither writes anywhere else.
  */
 
 import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -414,7 +415,12 @@ export interface PlanSummary {
 	gaps: string[];
 	/** The answers offered for a gap that is a choice: the gap's text, and two to four short answers. */
 	choices: { gap: string; options: string[] }[];
+	/** Repos the goal lacks, as owner/name: a goal repo links to each, and each holds part of the goal's work. */
+	needs_repos: string[];
 }
+
+/** A repo's full name, owner/name, as the code host writes it. */
+const REPO_NAME = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
 
 /** How many answers a gap may offer, and how long one may be: they are buttons. */
 const MAX_OPTIONS = 4;
@@ -445,6 +451,13 @@ const PlanSummarySchema = Type.Object({
 			},
 		),
 	),
+	needs_repos: Type.Optional(
+		Type.Array(Type.String(), {
+			description:
+				"Repos the goal lacks, as owner/name. Name one when a goal repo's code links to it (a submodule, a package, " +
+				"a service it calls, a README link) and it holds part of the goal's work.",
+		}),
+	),
 });
 
 /** The plan_summary tool, for a planning run. `onSummary` receives the summary; a later call replaces it. */
@@ -466,7 +479,8 @@ export function planSummaryTool(onSummary: (summary: PlanSummary) => void): Tool
 					options: [...new Set(c.options.map((o) => o.trim().slice(0, MAX_OPTION_CHARS)).filter(Boolean))].slice(0, MAX_OPTIONS),
 				}))
 				.filter((c) => gaps.includes(c.gap) && c.options.length >= 2);
-			const summary: PlanSummary = { summary: params.summary.trim(), gaps, choices };
+			const needs_repos = [...new Set((params.needs_repos ?? []).map((r) => r.trim()).filter((r) => REPO_NAME.test(r)))];
+			const summary: PlanSummary = { summary: params.summary.trim(), gaps, choices, needs_repos };
 			onSummary(summary);
 			return { content: [{ type: "text", text: "Recorded the plan's summary." }], details: undefined };
 		},

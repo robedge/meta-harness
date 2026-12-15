@@ -207,6 +207,33 @@ from colliding:
   its name, its labels and the fields it reads, and update each copy. Merge
   the copies when that is small; otherwise the summary names them as a
   follow-up.
+- Before writing, learn how the code already does the job: the rules above,
+  then the patterns its code uses for errors, settings, data access, outside
+  calls, logging and tests. Follow a pattern only when it is secure, correct
+  and fast enough. Never copy or extend a weak one: fix it when the fix is
+  small and in code the change already edits, else build the change the
+  better way and name the old uses as a follow-up in the summary.
+- Leave the code a change edits better than it was, with small fixes only,
+  and say in the summary what improved. Leave code the change does not edit
+  alone: no refactor, rename, reformat or cleanup there. A problem seen
+  there is a follow-up in the summary.
+- Put code where its concept already lives, and keep the layers and the way
+  their dependencies point. Decide each fact in one place and read it from
+  there. A new case goes in the table or registry that handles its kind,
+  not in branches in several places. Reuse sound code and components; do
+  not copy them.
+- Use the simplest design that does the task, and delete what the change
+  leaves unused. Build for the cases that exist now: no abstraction,
+  extension point, option, setting, endpoint or configuration the task does
+  not need, and no dependency the code or the standard library already
+  covers.
+- Use the codebase's names for its concepts, the same way everywhere.
+- Test behavior through the public interface; one test can cover every
+  entry of a table or registry. Write tests and docs for what changed, and
+  only that.
+- Do the whole task and nothing more. Every part of a change does the task
+  or is a small fix to code it already edits; a fix that reaches further is
+  a follow-up.
 - Money reads the same everywhere. The console writes every dollar amount
   with `console/src/money.ts`, and a new way to write one goes there.
   `console/src/money.test.ts` fails a file that writes a dollar sign before
