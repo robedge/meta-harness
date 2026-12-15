@@ -1230,6 +1230,18 @@ title, statement and specification text, then saves the goal with the picked rep
 saves nothing, so a stored goal always has a repo. New goal leaves Repositories optional for these goals, and
 the goal page shows each picked repo's reason.
 
+**A repo a plan links to** (`planner/linked_repos.py`). A planning run can name repos the goal's code links to,
+in the `needs_repos` field of its last `plan_summarized` event (`plans.latest_needs_repos`). When
+`planning.collect` saves the run's plan, `linked_repos.take` keeps each name the goal lacks that the owner can
+push to: `reach.offered` lists it for the owner with `write` access, matched whatever its case. It drops the
+rest. A sysadmin goal takes none. The kept repos go after the goal's repos through `change_with`, each with the
+reason "A plan found code in <first repo> that links to it." One planning run then starts that revises the saved
+plan, as Plan again does, so it reads the new repos at `/repos/<owner>/<name>` and can write tasks for them. Its
+`external_ref` ends in `:repos`. A run that adds nothing starts no further run, so the goal's repos only grow and
+the chain ends. A paused goal takes the repos and gets no run, as Plan again reads them. The planner logs once a
+failed read of the owner's GitHub connection, a change the store refuses, or a run that cannot start, and the
+saved plan stands. The sweep and a read of the plan's page both collect, so both pass `change_with`.
+
 **An issue whose code is in another repo** (`planner/issue_repo.py`). A goal's repos can be wrong for one of its
 issues: New goal fills in the last goal's repos, and a Jira issue that names no repo takes the goal's one repo
 unchecked (`trackers/jira.py`, `repo_for`). The planning run reads the goal's repos and is the first to see it. Its

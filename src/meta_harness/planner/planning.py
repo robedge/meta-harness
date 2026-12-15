@@ -39,6 +39,7 @@ from meta_harness.planner import (
     follow_on,
     issue_repo,
     later_work,
+    linked_repos,
     planning_spend,
     plans,
     ready,
@@ -593,6 +594,7 @@ async def collect(
     sizer: Any = None,
     issues_of: Any = None,
     complete_of: Any = None,
+    change_with: Any = None,
 ) -> dict | None:
     """Turns an ended planning task's drafts into the goal's next plan version. Returns the plan saved, or None
     when the goal has no planning task, the task still runs, its plan is saved already, or another collecting
@@ -602,12 +604,15 @@ async def collect(
     each, and both the sweep and each read of the plan's page ask for it: every read once started its own
     sizing of the whole plan beside the others, which sized one task five times and met the gateway's request
     limit.
+
+    With change_with (service.change_with) and issues_of, the repos the run named as linked to the goal's are
+    added to the goal, and the goal is planned again to read them (linked_repos.py).
     """
     if goal["id"] in _collecting:
         return None
     _collecting.add(goal["id"])
     try:
-        return await _collect(goal, tasks, events, sizer, issues_of, complete_of)
+        return await _collect(goal, tasks, events, sizer, issues_of, complete_of, change_with)
     finally:
         _collecting.discard(goal["id"])
         _steps.pop(goal["id"], None)
@@ -690,7 +695,13 @@ async def plain_plan(
 
 
 async def _collect(
-    goal: dict, tasks: TaskClient, events: Events, sizer: Any, issues_of: Any, complete_of: Any = None
+    goal: dict,
+    tasks: TaskClient,
+    events: Events,
+    sizer: Any,
+    issues_of: Any,
+    complete_of: Any = None,
+    change_with: Any = None,
 ) -> dict | None:
     """collect, for the one caller that has the goal.
 
@@ -810,6 +821,13 @@ async def _collect(
     if plan is None:
         return None
     emit_saved(events, plan, "planner")
+    if (
+        change_with is not None
+        and issues_of is not None
+        and await linked_repos.take(goal, plan, task_id, tasks, events, change_with, issues_of)
+    ):
+        # The run that reads the new repos revises this plan, and takes in any change that waits too.
+        return plan
     if issues_of is not None and await revise_for_waiting(goal, plan, tasks, events, issues_of):
         return plan
     if stopped and issues_of is not None and not _CONTINUES.search(str(task.get("external_ref") or "")):
