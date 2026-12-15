@@ -847,7 +847,15 @@ def create_app(
         a plan nobody could approve."""
         if await asyncio.to_thread(has_newer_plan, goal):
             goal = await plan_again(goal["id"], "planner")
-        await planning.collect(goal, tasks, events, sizer=size, issues_of=issues_to_plan, complete_of=must_be_complete)
+        await planning.collect(
+            goal,
+            tasks,
+            events,
+            sizer=size,
+            issues_of=issues_to_plan,
+            complete_of=must_be_complete,
+            change_with=change_with,
+        )
 
     async def plan_turn(goal: dict) -> None:
         """A planning goal's turn in the planner's pass: the one thing it waits on (plan_pass.waits_on) is
@@ -865,7 +873,15 @@ def create_app(
             return
         if waits == plan_pass.STARTING:
             return
-        await planning.collect(goal, tasks, events, sizer=size, issues_of=issues_to_plan, complete_of=must_be_complete)
+        await planning.collect(
+            goal,
+            tasks,
+            events,
+            sizer=size,
+            issues_of=issues_to_plan,
+            complete_of=must_be_complete,
+            change_with=change_with,
+        )
         if await cancel_empty(goal):
             return
         if await back_to_work(goal):
@@ -3128,6 +3144,7 @@ def create_app(
         served,
         sizer=size,
         complete_of=must_be_complete,
+        change_with=change_with,
     )
     apply_change = goal_changes_apply.applier(load, plan_again, issues_to_plan, tasks, events)
 

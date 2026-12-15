@@ -149,13 +149,15 @@ def register(
     served: Callable[[str], Awaitable[dict]],
     sizer: Any = None,
     complete_of: Any = None,
+    change_with: Any = None,
 ) -> None:
     """Adds the plan routes. activate(goal_id, who) makes a planning goal active and sweeps it. issues_of(goal)
     reads the issues the goal has that no task has started on, for its planning task to plan over.
     plan_again(goal_id, who) sends a goal whose approved plan may be planned again back to planning
     (goal_moves.replannable), and with back=True puts it back to work, or to waiting for Build this plan.
     served(goal_id) is the goal as its own read serves it (service.py), which a send that changes the goal's own
-    settings answers. complete_of(goal) says whether its new issues must be complete (ready.py)."""
+    settings answers. complete_of(goal) says whether its new issues must be complete (ready.py). change_with changes
+    a goal and records it (service.py), for a collected plan to add the repos it links to (linked_repos.py)."""
     enrich.register(app, operator, load, events, served)
     # The collectings a read started and did not wait out, kept so they are not dropped half done.
     pending: set[asyncio.Task] = set()
@@ -310,7 +312,15 @@ def register(
         if (plan_pass.planning(goal) or goal["status"] == "paused") and goal.get("plan_task_id"):
             collecting = passes.awaited(
                 "plan collecting",
-                planning.collect(goal, tasks, events, sizer=sizer, issues_of=issues_of, complete_of=complete_of),
+                planning.collect(
+                    goal,
+                    tasks,
+                    events,
+                    sizer=sizer,
+                    issues_of=issues_of,
+                    complete_of=complete_of,
+                    change_with=change_with,
+                ),
             )
             pending.add(collecting)
             collecting.add_done_callback(_collected)
