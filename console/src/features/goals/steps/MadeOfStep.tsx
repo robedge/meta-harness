@@ -4,7 +4,7 @@ import { Button, Checkbox, Group, Stack, Text, Textarea } from "@mantine/core";
 import { IconArrowRight, IconListCheck } from "@tabler/icons-react";
 import type { ReactNode } from "react";
 import type { IssueSource, Tracker } from "../../../api";
-import { GoalTrackerFields } from "../../trackers/GoalTrackerFields";
+import { FIND_REPO, GoalTrackerFields } from "../../trackers/GoalTrackerFields";
 import { speaking } from "../../speech/SpeakButton";
 import { LabelField } from "../LabelField";
 import { SpecField } from "../SpecField";
@@ -100,7 +100,7 @@ export function MadeOfStep(props: {
               {locked.has("tracker") ? (
                 switches.length > 0 && <LockedValue lead="Tracker settings.">{switches.map((s) => `${s.label}: ${trackerSettings[s.name] || "no"}`).join(", ")}</LockedValue>
               ) : (
-                <GoalTrackerFields trackers={props.trackers} tracker={tracker} onTracker={props.onTracker} settings={trackerSettings} onSettings={props.onSettings} repos={chosen} settingsOnly shows={(s) => !s.required && s.name !== "parent"} />
+                <GoalTrackerFields trackers={props.trackers} tracker={tracker} onTracker={props.onTracker} settings={trackerSettings} onSettings={props.onSettings} repos={chosen} settingsOnly shows={(s) => !s.required && s.name !== "parent" && s.name !== FIND_REPO} />
               )}
               <Text size="sm" c="dimmed">A planner reads the issues first. It proposes an order, which issues to split, and anything missing. Planning costs money. You approve the plan before any task runs.</Text>
             </>

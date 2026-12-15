@@ -5,7 +5,7 @@ import { IconArrowRight } from "@tabler/icons-react";
 import type { Tracker } from "../../../api";
 import type { Failure } from "../../../action";
 import { Failed } from "../../../components/Failed";
-import { GoalTrackerFields } from "../../trackers/GoalTrackerFields";
+import { FIND_REPO, GoalTrackerFields } from "../../trackers/GoalTrackerFields";
 import { FailingBases } from "../../repos/RepoMarker";
 import { RepoPick } from "../RepoPick";
 import { StepPanel } from "./StepPanel";
@@ -73,7 +73,8 @@ export function WhereStep(props: {
               settings={trackerSettings}
               onSettings={props.onSettings}
               repos={chosen}
-              shows={(s) => s.required}
+              // Beside the repos too: the switch that has Muxxy find the repo of an issue that names none.
+              shows={(s) => s.required || s.name === FIND_REPO}
             />
             <Text size="sm" c="dimmed">
               {source === "issues" || watching

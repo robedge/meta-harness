@@ -7,6 +7,10 @@ import { NewGoalAssignee } from "./NewGoalAssignee";
 // The New goal form's part about where the goal's issues are: which tracker, when more than one is set up, and
 // what that tracker asks of a goal, drawn from what its adapter says it needs (Jira: the project). A goal uses
 // one tracker for all its issues, and keeps it and these answers.
+// The Jira goal setting that has Muxxy find the repo of an issue that names none (trackers/jira.py, FIND_REPO).
+// New goal draws it on the step that picks the repos, since it is about them.
+export const FIND_REPO = "find_repo";
+
 export function GoalTrackerFields(props: {
   // The trackers that are set up.
   trackers: Tracker[];
