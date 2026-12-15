@@ -1,9 +1,11 @@
 """Muxxy on one machine, from one command: `mh local`.
 
-It starts what the services need (Postgres and the Temporal dev server), applies the migrations, builds the
+It starts what the services need (Postgres, in a Docker container it makes on the first launch and starts on
+every later one, and the Temporal dev server), applies the migrations, builds the
 console when it has no build, then starts the five services and one worker, and stays in the foreground until
 Ctrl-C, which stops what it started. Runs and model calls go to the coding tools installed on this machine
-(local_clis/), signed in as the person at it, so nothing here needs a model provider's key or Docker.
+(local_clis/), signed in as the person at it, so nothing here needs a model provider's key. The
+Postgres container and its data stay when the command stops.
 
 Every setting it gives the services is a default: one already in the environment, or in the repo's `.env`,
 wins. A Postgres the person names with MH_DATABASE_URL is used as it is and never started or stopped here.
@@ -185,9 +187,57 @@ def _run(argv: list[str], env: dict[str, str], what: str, cwd: Path = REPO_ROOT)
         raise CannotStart(f"Could not {what}: {said or f'it ended with code {done.returncode}'}")
 
 
+def _docker() -> str | None:
+    """Docker's program when Docker is installed and running, else None."""
+    docker = program("docker")
+    if not docker:
+        return None
+    done = subprocess.run([docker, "info"], capture_output=True, check=False)  # noqa: S603
+    return docker if done.returncode == 0 else None
+
+
+def container_state(docker: str, env: dict[str, str]) -> str:
+    """The Postgres container of compose.yaml: `none` before the first launch has made it, else `running` or
+    `stopped`."""
+    listed = subprocess.run(  # noqa: S603
+        [docker, "compose", "ps", "--all", "--quiet", "postgres"],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    held = listed.stdout.split()
+    if listed.returncode != 0 or not held:
+        return "none"
+    running = subprocess.run(  # noqa: S603
+        [docker, "inspect", "--format", "{{.State.Running}}", held[0]], capture_output=True, text=True, check=False
+    )
+    return "running" if running.stdout.strip() == "true" else "stopped"
+
+
+def start_container(docker: str, stack: Stack) -> None:
+    """Makes the Postgres container on the first launch, and starts it on a later one when it is not running.
+    Either way it waits until the database takes connections. The container and its data stay when this command
+    stops, so the next launch finds them.
+
+    Raises:
+        CannotStart: Docker could not make or start it.
+    """
+    before = container_state(docker, stack.env)
+    # One command covers each case: it makes the container, starts a stopped one and leaves a running one.
+    _run([docker, "compose", "up", "--detach", "--wait", "postgres"], stack.env, "start the Postgres container")
+    said = {
+        "none": "made the Postgres container and started it",
+        "stopped": "started the Postgres container",
+        "running": "the Postgres container is already running",
+    }[before]
+    _say(f"{said}, on port {POSTGRES_PORT}")
+
+
 def start_postgres(stack: Stack) -> None:
-    """Gives the services a database: the one MH_DATABASE_URL names, else one already on the local port, else
-    one this command starts, from Postgres's own programs or, without them, with Docker.
+    """Gives the services a database: the one MH_DATABASE_URL names, else a Docker container this command makes
+    once and starts on every launch, else, on a machine without Docker, one from Postgres's own programs.
 
     Raises:
         CannotStart: The machine has neither, or the database did not start.
@@ -195,8 +245,13 @@ def start_postgres(stack: Stack) -> None:
     if stack.env.get("MH_DATABASE_URL"):
         _say("using the database MH_DATABASE_URL names")
         return
+    docker = _docker()
+    if docker:
+        stack.env["MH_DATABASE_URL"] = f"postgresql://mh:mh@{HOST}:{POSTGRES_PORT}/mh"
+        start_container(docker, stack)
+        return
     pg_ctl, initdb = program("pg_ctl", POSTGRES_DIRS), program("initdb", POSTGRES_DIRS)
-    # Postgres refuses to run as root, so a root user's database comes from Docker.
+    # Postgres refuses to run as root.
     if pg_ctl and initdb and os.geteuid() != 0:
         folder = STACK / "postgres"
         stack.env["MH_DATABASE_URL"] = f"postgresql://mh@{HOST}:{POSTGRES_PORT}/postgres"
@@ -209,19 +264,13 @@ def start_postgres(stack: Stack) -> None:
             stack.postgres = (pg_ctl, str(folder))
         _say(f"Postgres on port {POSTGRES_PORT}, its files in {folder}")
         return
-    stack.env["MH_DATABASE_URL"] = f"postgresql://mh:mh@{HOST}:{POSTGRES_PORT}/mh"
-    if listening(POSTGRES_PORT):
-        _say(f"using the Postgres already on port {POSTGRES_PORT}")
-        return
-    docker = program("docker")
-    if not docker:
-        raise CannotStart(
-            "This machine has no Postgres for Muxxy to start.",
-            "Install Postgres 16 (on a Mac: brew install postgresql@16) or Docker, or set MH_DATABASE_URL to a "
-            "database of your own. Then run mh local again.",
-        )
-    _run([docker, "compose", "up", "-d", "--wait", "postgres"], stack.env, "start Postgres with Docker")
-    _say(f"Postgres on port {POSTGRES_PORT}, in Docker")
+    if program("docker"):
+        raise CannotStart("Docker is installed and not running.", "Start Docker, then run mh local again.")
+    raise CannotStart(
+        "This machine has no Docker for Muxxy to run its database in.",
+        "Install Docker and start it, or set MH_DATABASE_URL to a Postgres 16 database of your own. Then run mh "
+        "local again.",
+    )
 
 
 def start_temporal(stack: Stack) -> None:

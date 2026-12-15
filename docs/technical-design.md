@@ -414,7 +414,7 @@ Muxxy can run on one machine and do its work on the coding tools installed there
 request is the same one: only where the services run and what runs the agent differ.
 
 **Why.** A person who already pays for these tools can use Muxxy with no model provider's key, no HTTP Gateway and
-no Docker.
+no sandbox image. Docker holds only the database.
 
 **The switch.** `MH_LOCAL_TOOLS=on` turns it on, and it is off by default. Any other value stops the service. A
 production deployment never sets it, so nothing here changes how the cloud runs.
@@ -442,8 +442,9 @@ production deployment never sets it, so nothing here changes how the cloud runs.
   `config/local_profiles.json` adds the local profiles. Every job names every tool, and a run or a call moves past
   a tool that is not ready, so one installed tool is enough. The person changes them on the AI models page, which
   shows each tool's state.
-- **The launcher** (`local_stack.py`): `mh local` starts Postgres (its own programs, or Docker when they are
-  missing) and the Temporal dev server, applies the migrations, builds the console when it has no build, then
+- **The launcher** (`local_stack.py`): `mh local` keeps Postgres in a Docker container: the first launch
+  makes it, and every later launch starts it when it is not running. The container and its data stay when the
+  command stops. A machine without Docker uses Postgres's own programs. It then starts the Temporal dev server, applies the migrations, builds the console when it has no build, then
   starts the five services and one worker. Ctrl-C stops what it started.
 
 **What a local run does not have:**
