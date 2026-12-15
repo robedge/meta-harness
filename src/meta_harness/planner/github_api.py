@@ -25,7 +25,7 @@ from psycopg.types.json import Jsonb
 from psycopg.rows import dict_row
 from pydantic import BaseModel, Field
 
-from meta_harness import db, github_user
+from meta_harness import db, github_app, github_user
 
 log = logging.getLogger("meta_harness.planner")
 
@@ -42,6 +42,12 @@ class FinishIn(BaseModel):
 
 class OwnersIn(BaseModel):
     owners: list[str]
+
+
+ON_THIS_MACHINE = (
+    "Muxxy uses your GitHub sign-in on this machine, so there is nothing to connect. "
+    "It works in the repositories you add under Repos, Settings"
+)
 
 
 def row_of(identity: str) -> dict | None:
@@ -80,11 +86,14 @@ def mark_broken(identity: str) -> None:
 def shown(identity: str) -> dict[str, Any]:
     """The operator's connection as the console shows it. Never the token."""
     enabled = github_user.settings() is not None
+    as_person = not enabled and github_app.as_person()
     row = row_of(identity) if enabled else None
     connected = bool(row and row["state"] == "connected")
     return {
         "enabled": enabled,
-        "why_off": None if enabled else OFF,
+        "why_off": None if enabled else (ON_THIS_MACHINE if as_person else OFF),
+        # On one machine with no GitHub App: Muxxy already works as the person, through their own sign-in.
+        "as_person": as_person,
         "state": row["state"] if row and row["state"] != "pending" else "none",
         "connected": connected,
         "login": row["login"] if row and row["login"] else None,

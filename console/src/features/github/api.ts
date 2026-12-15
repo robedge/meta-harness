@@ -6,6 +6,8 @@ export interface GitHubConnection {
   // Whether this deployment has the OAuth app operators connect through, and why not when it has none.
   enabled: boolean;
   why_off: string | null;
+  // On one machine with no GitHub App: Muxxy already works as the person, through their own sign-in.
+  as_person?: boolean;
   // none: never connected. connected. broken: GitHub refused the token, so connect again.
   state: "none" | "connected" | "broken";
   connected: boolean;

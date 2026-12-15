@@ -350,10 +350,15 @@ class PersonLogin(GitHubApps):
         return found
 
 
+def as_person() -> bool:
+    """Whether this deployment reaches GitHub as the person at the machine: a run on one machine, no App set."""
+    return local_tools.enabled() and not environment.MH_GITHUB_APPS().strip()
+
+
 def access(transport: httpx.AsyncBaseTransport | None = None) -> GitHubApps:
     """How this deployment reaches GitHub when a goal acts as no person: its GitHub Apps, or on one machine
     with no App set, the sign-in of the person at it."""
-    if local_tools.enabled() and not environment.MH_GITHUB_APPS().strip():
+    if as_person():
         return PersonLogin(transport)
     return GitHubApps(transport=transport)
 

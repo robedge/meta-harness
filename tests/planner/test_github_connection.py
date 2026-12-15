@@ -72,7 +72,7 @@ PAT = {"Authorization": "Bearer pat-key"}
 def test_an_operator_connects_github_once_and_the_token_is_stored_encrypted(world, configured):
     client, events, github = world
     assert client.get("/v1/github/connection", headers=OPERATOR).json() == {
-        "enabled": True, "why_off": None, "state": "none", "connected": False, "login": None, "scopes": "", "workflows": False, "connected_at": None, "owners": [],
+        "enabled": True, "why_off": None, "as_person": False, "state": "none", "connected": False, "login": None, "scopes": "", "workflows": False, "connected_at": None, "owners": [],
     }  # fmt: skip
 
     started = client.post("/v1/github/connect", headers=OPERATOR)
@@ -155,6 +155,18 @@ def test_with_no_oauth_app_connecting_is_off_and_says_what_to_set(world, monkeyp
     assert shown["enabled"] is False and "An admin sets MH_GITHUB_OAUTH_CLIENT_ID" in shown["why_off"]
     refused = client.post("/v1/github/connect", headers=OPERATOR)
     assert refused.status_code == 409 and refused.json()["detail"] == github_api.OFF
+
+
+def test_on_one_machine_with_no_app_there_is_nothing_to_connect_and_the_answer_says_so(world, monkeypatch):
+    client, *_ = world
+    for name in (*github_user.ENV, "MH_GITHUB_APPS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("MH_LOCAL_TOOLS", "on")
+
+    shown = client.get("/v1/github/connection", headers=OPERATOR).json()
+
+    assert shown["enabled"] is False and shown["as_person"] is True
+    assert shown["why_off"] == github_api.ON_THIS_MACHINE
 
 
 def test_a_half_configured_connection_stops_the_service_and_names_what_is_missing(monkeypatch):

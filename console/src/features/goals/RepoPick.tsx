@@ -1,6 +1,8 @@
 import { Anchor, Badge, Checkbox, Group, Loader, MultiSelect, Stack, Text } from "@mantine/core";
 import { Link } from "react-router-dom";
 import { ConnectButton } from "../github/GitHubConnect";
+import { githubApi } from "../github/api";
+import { useData } from "../../data";
 
 // Up to this many repos are offered as checkboxes; more are a searchable list, so a long one is not a wall.
 export const CHECKBOXES_UP_TO = 8;
@@ -52,17 +54,7 @@ export function RepoPick({
     );
   }
   if (offered !== null && names.length === 0) {
-    return (
-      <Stack gap={6} data-testid="no-repos">
-        <Text size="sm" fw={500}>{label ?? "Repositories"}</Text>
-        {description && <Text size="xs" c="dimmed">{description}</Text>}
-        <Text size="sm" c="orange">No repositories yet. Connect GitHub to work in any repo you can push to.</Text>
-        <ConnectButton />
-        <Text size="xs" c="dimmed">
-          An admin can also list one under <Anchor component={Link} to="/config?kind=repos" size="xs">Configuration, Repositories</Anchor>.
-        </Text>
-      </Stack>
-    );
+    return <NoRepos label={label} description={description} />;
   }
   if (names.length <= CHECKBOXES_UP_TO && !placeholder) {
     return (
@@ -97,6 +89,32 @@ export function RepoPick({
     {noted.map((name) => (
       <Text key={name} size="xs" c="dimmed"><span style={mono}>{name}</span>{mark(name)}{why(name) ? ` ${why(name)}` : ""}</Text>
     ))}
+    </Stack>
+  );
+}
+
+// No repo to offer. On one machine Muxxy already works as the person, so there is nothing to connect: the page
+// says where to add a repository. Anywhere else it offers the connection.
+function NoRepos({ label, description }: { label?: string; description?: string }) {
+  const { data: github } = useData(githubApi.githubConnection());
+  return (
+    <Stack gap={6} data-testid="no-repos">
+      <Text size="sm" fw={500}>{label ?? "Repositories"}</Text>
+      {description && <Text size="xs" c="dimmed">{description}</Text>}
+      {github?.as_person ? (
+        <Text size="sm" c="orange">
+          No repositories yet. Muxxy uses your GitHub sign-in on this machine: add the repositories it works in under{" "}
+          <Anchor component={Link} to="/repos?tab=settings&add=1" size="sm">Repos, Settings</Anchor>, then come back.
+        </Text>
+      ) : (
+        <>
+          <Text size="sm" c="orange">No repositories yet. Connect GitHub to work in any repo you can push to.</Text>
+          <ConnectButton />
+          <Text size="xs" c="dimmed">
+            An admin can also list one under <Anchor component={Link} to="/config?kind=repos" size="xs">Configuration, Repositories</Anchor>.
+          </Text>
+        </>
+      )}
     </Stack>
   );
 }
