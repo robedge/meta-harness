@@ -1544,7 +1544,8 @@ SPEC = Supported(
             kind="switch",
             help="For an issue that names no repository, Muxxy reads it and chooses where its work is done. It "
             "starts with the repositories you picked. It may choose another one listed under Repos, which then "
-            "joins the goal. The goal's page says why. Off: such an issue waits until you name its repository.",
+            "joins the goal. A plan that finds work in another listed repository adds it too, and plans again. "
+            "The goal's page says why. Off: such an issue waits until you name its repository.",
         ),
         assignee_setting("the people the goal's project's issues can be assigned to"),
         Setting(

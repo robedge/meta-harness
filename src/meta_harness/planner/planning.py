@@ -283,6 +283,8 @@ def filled(
         after += "\n\n" + prompts.render("plan-goal-note").text + "\n" + note
     if previous:
         after += "\n\n" + revising(previous)
+    if others := other_repos(goal):
+        after += "\n\n" + prompts.render("plan-goal-other-repos", repos=", ".join(others)).text
     return prompts.render(
         "plan-goal-v2",
         title=goal.get("title") or "",
@@ -897,6 +899,36 @@ async def revise_for_waiting(goal: dict, plan: dict, tasks: TaskClient, events: 
         )
         return False
     return True
+
+
+def other_repos(goal: dict) -> list[str]:
+    """The registered repos a goal may gain that it does not have: the ones its planning run is told of and may
+    name as needed. Only for a goal that has Muxxy find its issues' repos (jira.finds_repo), on a deployment whose
+    planning runs can name one: the tool a run on an installed coding tool has takes `needs_repos`."""
+    from meta_harness.local_clis import tools as local_tools
+    from meta_harness.planner import repos
+    from meta_harness.trackers import jira
+
+    if not local_tools.enabled() or goal.get("tracker") != jira.SCHEME:
+        return []
+    if not jira.finds_repo(goal.get("tracker_settings") or {}):
+        return []
+    have = {str(name).lower() for name in goal.get("repos") or []}
+    return [name for name in repos.registry() if name.lower() not in have]
+
+
+def needed_repos(goal: dict, events: Events, task_id: str) -> list[str]:
+    """The repos a goal's ended planning run named as holding part of the goal's work, among the ones it was told
+    of (other_repos), spelled as the registry spells them. Empty when it named none, or the goal gains no repos."""
+    offered = {name.lower(): name for name in other_repos(goal)}
+    if not offered or not task_id:
+        return []
+    recorded = events.read(0, 5000, task_id=task_id, event_type="plan_summarized")["events"]
+    last = max(recorded, key=lambda e: e["position"], default=None)
+    named = ((last or {}).get("payload") or {}).get("needs_repos")
+    if not isinstance(named, list):
+        return []
+    return list(dict.fromkeys(offered[str(n).strip().lower()] for n in named if str(n).strip().lower() in offered))
 
 
 async def gather(

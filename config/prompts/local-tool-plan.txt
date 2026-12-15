@@ -6,4 +6,4 @@ plan_issue: record your decision on one issue the goal already has. Write one bl
 {"ref": "the issue's ref, exactly as the task shows it", "decision": "keep", "split" or "leave_out", "reason": "why, in a sentence an operator will read", "depends_on": [], "replaced_by": ["for split: the draft_id of each draft that replaces it"]}
 
 plan_summary: say how the plan reaches the goal and what it leaves uncovered. Write it once, when the plan is complete. Input:
-{"summary": "a few sentences an operator reads before approving", "gaps": ["what no task covers, a risk, or what you assumed"], "choices": [{"gap": "the gap's text, exactly as in gaps", "options": ["two to four short answers; the first is what the plan does now"]}]}
+{"summary": "a few sentences an operator reads before approving", "gaps": ["what no task covers, a risk, or what you assumed"], "choices": [{"gap": "the gap's text, exactly as in gaps", "options": ["two to four short answers; the first is what the plan does now"]}], "needs_repos": ["a repository the task lists as one this run cannot read, when part of the goal's work is in it; leave it out otherwise"]}

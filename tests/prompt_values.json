@@ -145,6 +145,7 @@
  "plan-goal-no-issues-spec": ["create_issue"],
  "plan-goal-no-issues": ["create_issue"],
  "plan-goal-note": [],
+ "plan-goal-other-repos": ["repos"],
  "plan-goal-questions": ["now"],
  "plan-goal-revising": ["create_issue", "drafts", "leave_out", "plan_issue", "plan_summary", "split"],
  "plan-goal-spec-cut": ["chars"],

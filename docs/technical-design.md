@@ -1681,6 +1681,11 @@ Before making a task, a sweep holds an issue if:
   default (`jira.repo_for`). The planner asks when it reads the goal's issues to plan and when the sweep takes the
   issue in, once for each issue. An issue no repo fits is held, saying so, until its text names one. A planning run
   that finds the code elsewhere still holds it ("An issue whose code is in another repo").
+  The goal's planning run is also told the registered repos the goal lacks, which it cannot read
+  (`planning.other_repos`, the prompt `plan-goal-other-repos`). When it finds part of the work in one, it names it in
+  `plan_summary`'s `needs_repos`, and the planner adds the repo to the goal and plans again with it open to read
+  (`service.gain_repos`, as a described change). Only the planning tools of a run on an installed coding tool take
+  `needs_repos`, so only a local deployment's goals gain repos this way.
 - It changes a workflow file, and the goal's access can't push it or can't be read.
 - It's an outsider's issue.
 - It's the same work as an earlier issue in the goal (`planner/copies.py`).

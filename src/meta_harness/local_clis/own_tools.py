@@ -178,7 +178,9 @@ def _summary(given: dict[str, Any]) -> tuple[dict[str, Any], str]:
         # Only for a gap the summary has, with at least two answers that differ: one answer is no choice.
         if _text(entry.get("gap")) in gaps and len(options) >= 2:
             choices.append({"gap": _text(entry.get("gap")), "options": options})
-    return {"summary": summary, "gaps": gaps, "choices": choices}, ""
+    # The repos the run could not read and found part of the goal's work in (planner/planning.py, needed_repos).
+    needs = _texts(given.get("needs_repos"))
+    return {"summary": summary, "gaps": gaps, "choices": choices, **({"needs_repos": needs} if needs else {})}, ""
 
 
 CHECKS = {

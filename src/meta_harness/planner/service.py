@@ -850,6 +850,47 @@ def create_app(
         with app.state.pool.connection() as conn:
             return goal_changes_apply.newer_plan(conn, goal)
 
+    async def gain_repos(goal: dict) -> bool:
+        """The goal's newest plan, not yet approved, whose run found part of the goal's work in registered repos the goal lacks: the
+        goal gains them and is planned again, with them open to read (planning.needed_repos). Only for a goal
+        that has Muxxy find its issues' repos. Returns whether a new planning run was asked for. When it does
+        not start, the repos stay on the goal and Plan again on its page plans with them."""
+        # Asked before any read: most goals gain no repos.
+        if not planning.other_repos(goal):
+            return False
+
+        def newest() -> dict | None:
+            with app.state.pool.connection() as conn:
+                return plans.latest(conn, goal["id"])
+
+        # The newest plan, whoever saved it: a read of the plan's page saves an ended run's plan too.
+        plan = await asyncio.to_thread(newest)
+        if not plan or not plan.get("task_id") or plan.get("created"):
+            return False
+        names = await asyncio.to_thread(planning.needed_repos, goal, events, str(plan["task_id"]))
+        if not names:
+            return False
+        try:
+            await asyncio.to_thread(change_with, goal["id"], "planner", repos=[*goal["repos"], *names])
+            text = (
+                f"The plan found part of this goal's work in {', '.join(names)}. Muxxy added it. Plan that work there."
+            )
+            asked = await asyncio.to_thread(goal_changes.add, goal["id"], text, "planner", events)
+            refused = await apply_change(goal["id"], "planner", asked["text"])
+        except Exception as err:  # noqa: BLE001 - the plan is saved, and a person can plan again
+            refused = [str(err)]
+        if refused:
+            log.error(
+                "goal %s: its plan found work in %s, but the planner could not plan it again: %s. Plan again on "
+                "the goal's page plans with the repos the goal has now",
+                goal["id"],
+                ", ".join(names),
+                " ".join(refused),
+                extra={"problem": "work"},
+            )
+            return False
+        return True
+
     async def collect_paused(goal: dict) -> None:
         """Saves a paused goal's plan once its run has ended. A goal that only planned and has a newer plan goes
         back to planning first, so its owner can approve that plan: a change once left such a goal paused with
@@ -857,6 +898,7 @@ def create_app(
         if await asyncio.to_thread(has_newer_plan, goal):
             goal = await plan_again(goal["id"], "planner")
         await planning.collect(goal, tasks, events, sizer=size, issues_of=issues_to_plan, complete_of=must_be_complete)
+        await gain_repos(goal)
 
     async def plan_turn(goal: dict) -> None:
         """A planning goal's turn in the planner's pass: the one thing it waits on (plan_pass.waits_on) is
@@ -875,6 +917,9 @@ def create_app(
         if waits == plan_pass.STARTING:
             return
         await planning.collect(goal, tasks, events, sizer=size, issues_of=issues_to_plan, complete_of=must_be_complete)
+        if await gain_repos(goal):
+            # The goal is planned again with the repos its plan asked for: this plan is not the one to act on.
+            return
         if await cancel_empty(goal):
             return
         if await back_to_work(goal):
