@@ -1672,7 +1672,12 @@ title is written from it without the keys.
 
 Before making a task, a sweep holds an issue if:
 
-- It's from Jira and names none of a goal's several repos.
+- It's from Jira and names none of a goal's several repos. A Jira goal can turn on **Let Muxxy find each issue's
+  repository** (`find_repo` in its tracker settings, `jira.finds_repo`): the planner then asks the model that places a
+  label watch's issues (`repo_pick.place`) which of the goal's repos the issue's work is done in, and keeps the repo
+  and the reason on the issue's link (`sweep.find_repo`). It asks when it reads the goal's issues to plan and when
+  the sweep takes the issue in, once for each issue. An issue no repo fits is held, saying so, until its text names
+  one. A planning run that finds the code elsewhere still holds it ("An issue whose code is in another repo").
 - It changes a workflow file, and the goal's access can't push it or can't be read.
 - It's an outsider's issue.
 - It's the same work as an earlier issue in the goal (`planner/copies.py`).

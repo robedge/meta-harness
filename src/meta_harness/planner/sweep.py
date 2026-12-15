@@ -113,6 +113,8 @@ from meta_harness.planner import (
     intake,
     issue_repo,
     later_work,
+    planning,
+    repo_pick,
     repos,
     sizing,
     ready,
@@ -506,6 +508,68 @@ async def _take_in(
             await asyncio.to_thread(_set_content, issue.ref, goal["id"], content)
 
 
+# Why an issue is in a repo when the model that chose it gave no reason: a link with no reason reads as one Muxxy
+# gave no repo (issue_repo.given).
+FOUND_BY_MUXXY = "Muxxy chose this repo for the issue."
+
+
+def _finds_repo(goal: dict, issue: Issue) -> bool:
+    """Whether the goal has Muxxy choose the repo of this issue when it names none: a Jira goal's setting, for a
+    goal with more than one repo to choose among."""
+    if not issue.ref.startswith(f"{jira.SCHEME}:") or len(goal.get("repos") or []) < 2:
+        return False
+    return jira.finds_repo(goal.get("tracker_settings") or {})
+
+
+def _asks(goal: dict, issue: Issue, existing: dict | None) -> bool:
+    """Whether Muxxy is asked for this issue's repo now: the goal has it find repos, and the issue is not already
+    held for its repo. One held so was asked, or named a repo the goal lacks: only its own text lifts that hold."""
+    return _finds_repo(goal, issue) and (existing or {}).get("held_kind") != store.NO_REPO
+
+
+async def find_repo(
+    goal: dict, issue: Issue, existing: dict | None, title: str | None = None, labels: list[str] | None = None
+) -> str | None:
+    """The repo Muxxy chooses, among the goal's, for an issue that names none, kept on the issue's link with why.
+    None when the goal does not ask for that, the issue was asked about before, or no repo of the goal fits. The
+    sweep and the planner's read of a goal's issues both call it, so a plan is written with the repo in place.
+
+    Raises:
+        planning.PlanError: The model could not be asked.
+    """
+    if issue.repo or not _asks(goal, issue, existing):
+        return None
+    found = await repo_pick.place(goal, issue, [{"name": name} for name in goal["repos"]])
+    if found is None:
+        return None
+    if not existing:
+        await asyncio.to_thread(
+            _save,
+            issue.ref,
+            goal["id"],
+            found[0],
+            "open",
+            issue.depends_on,
+            None,
+            None,
+            title if title is not None else issue.title[:300],
+            labels if labels is not None else list(dict.fromkeys(issue.labels)),
+        )
+    await asyncio.to_thread(_give_repo, issue.ref, found[0], found[1] or FOUND_BY_MUXXY)
+    return found[0]
+
+
+def _hold_for_repo(goal_id: str, ref: str, repo: str, reason: str, not_in: list[str]) -> None:
+    with db.session(autocommit=True) as conn:
+        store.hold_for_repo(conn, goal_id, ref, repo, reason, not_in)
+
+
+def _give_repo(ref: str, repo: str, reason: str) -> None:
+    """Keep the repo Muxxy chose for an issue on its link, with why (issue_repo.given reads both)."""
+    with db.session(autocommit=True) as conn:
+        store.give_link_repo(conn, ref, repo, reason)
+
+
 def _no_repo_reason(repos: list[str], issue: Issue) -> str:
     """Why an issue with none of the goal's repos waits, and what its owner can do. One that names a repo says
     which, so its owner knows to add that repo to the goal or fix the name."""
@@ -588,6 +652,29 @@ async def _take_in_one(
             result.held.append(issue.ref)
             return
         existing, issue = await asyncio.to_thread(_link, issue.ref), replace(issue, repo=named)
+    # A goal may have Muxxy choose, among its repos, the repo of an issue that names none (find_repo).
+    if not issue.repo and _asks(goal, issue, existing):
+        try:
+            placed = await find_repo(goal, issue, existing, title, labels)
+        except planning.PlanError as err:
+            # Not held: the next sweep asks again.
+            result.errors.append(str(err))
+            result.held.append(issue.ref)
+            return
+        if placed is None:
+            # None of the goal's repos fits it. Held as an issue a plan found in none of them is (issue_repo.py):
+            # every repo of the goal is ruled out for it, so its reason stands and it is not asked about again.
+            reason = (
+                f"Muxxy found none of the goal's repos ({', '.join(goal['repos'])}) fits it: add a line "
+                "`Repo: <owner/name>` to its description, or the label `repo:<name>`"
+            )
+            await asyncio.to_thread(
+                _hold_for_repo, goal["id"], issue.ref, goal_repos.item_repo(goal["repos"]), reason, goal["repos"]
+            )
+            result.held.append(issue.ref)
+            return
+        else:
+            existing, issue = await asyncio.to_thread(_link, issue.ref), replace(issue, repo=placed)
     # Each issue needs a repo its work is done in, where the tracker does not say by itself (a Jira project is not
     # a repo's): one its text names among the goal's, or the goal's one repo when its text names none.
     if not issue.repo:

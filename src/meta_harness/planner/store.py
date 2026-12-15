@@ -822,6 +822,15 @@ def set_link_repo_reason(conn: psycopg.Connection, ref: str, reason: str | None)
     conn.execute("UPDATE planner.issue_link SET repo_reason = %s WHERE ref = %s", (reason, ref))
 
 
+def give_link_repo(conn: psycopg.Connection, ref: str, repo: str, reason: str) -> None:
+    """Keep the repo the planner chose for an issue that names none, with why, before the issue has a task
+    (sweep._take_in_one, for a goal that has Muxxy find its issues' repos)."""
+    conn.execute(
+        "UPDATE planner.issue_link SET repo = %s, repo_reason = %s WHERE ref = %s AND task_id IS NULL",
+        (repo, reason, ref),
+    )
+
+
 def place_link(conn: psycopg.Connection, goal_id: str, ref: str, repo: str, reason: str | None) -> bool:
     """Give an issue the goal holds for its repo (NO_REPO) the repo its work is done in, with why the planner
     chose it when it did, and let it go on. The one way that hold lifts: the label watch calls it with a repo the

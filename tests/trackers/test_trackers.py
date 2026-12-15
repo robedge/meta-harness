@@ -222,6 +222,7 @@ def test_the_registry_is_each_adapters_own_description_and_checks_a_configuratio
     assert [(s.name, s.kind, s.required) for s in jira.goal_settings] == [
         ("project", "choice", True),
         ("assigned", "switch", False),
+        ("find_repo", "switch", False),
         ("assignee", "choice", False),
         ("parent", "choice", False),
     ]

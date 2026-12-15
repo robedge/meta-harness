@@ -302,7 +302,13 @@ def test_the_trackers_are_listed_as_their_adapters_describe_them_and_issue_lists
     label = f"mh:{uuid.uuid4().hex[:8]}"
     jira.add_key("VL-77", [label])
     github.add(REPO, 78, labels=[label])
-    assert [s["name"] for s in by["jira"]["goal_settings"]] == ["project", "assigned", "assignee", "parent"]
+    assert [s["name"] for s in by["jira"]["goal_settings"]] == [
+        "project",
+        "assigned",
+        "find_repo",
+        "assignee",
+        "parent",
+    ]
     assert [s["name"] for s in by["github"]["goal_settings"]] == ["assignee"]
     asking = {"label": label, "settings": '{"project": "VL"}'}
     default = client.get(f"/v1/repos/{REPO}/issues", params=asking, headers=OPERATOR).json()
@@ -513,6 +519,81 @@ def test_a_goal_with_several_repos_holds_a_jira_issue_until_it_names_its_repo(wo
     assert (task["external_ref"], task["repo"]) == (ref, other)
     link = client.get(f"/v1/goals/{goal['id']}/issues", headers=OPERATOR).json()["issues"][0]
     assert (link["repo"], link["held_reason"]) == (other, None), "its link leaves the stand-in for the repo it names"
+
+
+def test_a_goal_that_has_muxxy_find_repos_places_an_unnamed_jira_issue_and_says_why(world, monkeypatch):
+    """The goal's setting: an issue that names no repo goes to the one of the goal's repos a model chooses."""
+    from meta_harness.planner import repo_pick
+
+    client, _, jira, tasks, _ = world
+    other = "davecthomas/ai-api-unified"
+    asked: list[tuple[str, list[str]]] = []
+
+    async def place(goal, issue, repos):
+        asked.append((issue.ref, [r["name"] for r in repos]))
+        return other, "Its text is about the API client."
+
+    monkeypatch.setattr(repo_pick, "place", place)
+    settings = {"project": "VL", "find_repo": "yes"}
+    goal = _goal(client, repos=[REPO, other], start=True, tracker_settings=settings)
+    ref = jira.add_key(f"VL-{1_000_000 + uuid.uuid4().int % 10**12}", [goal["label"]])
+    jira.issues[ref].repo = ""
+
+    swept = client.post(f"/v1/goals/{goal['id']}/sweep", headers=OPERATOR).json()
+
+    assert asked and asked[0] == (ref, [REPO, other]), "it chooses among the goal's own repos"
+    assert ref not in swept["held"]
+    [card] = client.get(f"/v1/goals/{goal['id']}/issues", headers=OPERATOR).json()["issues"]
+    assert (card["repo"], card["held_reason"]) == (other, None)
+    from meta_harness import db
+    from meta_harness.planner import store
+
+    with db.session(autocommit=True) as conn:
+        assert store.link(conn, ref)["repo_reason"] == "Its text is about the API client."
+    # It is not asked again: the repo is on the issue's link.
+    count = len(asked)
+    client.post(f"/v1/goals/{goal['id']}/sweep", headers=OPERATOR)
+    assert len(asked) == count
+
+
+def test_an_issue_muxxy_finds_no_repo_for_is_held_and_never_asked_about_again(world, monkeypatch):
+    from meta_harness.planner import repo_pick
+
+    client, _, jira, tasks, _ = world
+    other = "davecthomas/ai-api-unified"
+    asked: list[str] = []
+
+    async def place(goal, issue, repos):
+        asked.append(issue.ref)
+        return None
+
+    monkeypatch.setattr(repo_pick, "place", place)
+    goal = _goal(client, repos=[REPO, other], start=True, tracker_settings={"project": "VL", "find_repo": "yes"})
+    ref = jira.add_key(f"VL-{1_000_000 + uuid.uuid4().int % 10**12}", [goal["label"]])
+    jira.issues[ref].repo = ""
+
+    swept = client.post(f"/v1/goals/{goal['id']}/sweep", headers=OPERATOR).json()
+    client.post(f"/v1/goals/{goal['id']}/sweep", headers=OPERATOR)
+
+    assert swept["held"] == [ref] and asked.count(ref) == 1
+    [card] = client.get(f"/v1/goals/{goal['id']}/issues", headers=OPERATOR).json()["issues"]
+    assert card["held_reason"].startswith(f"Muxxy found none of the goal's repos ({REPO}, {other}) fits it")
+    assert not [t for t in tasks.tasks.values() if t["goal_id"] == goal["id"]]
+
+
+def test_a_goal_without_the_setting_never_asks_a_model_for_an_issues_repo(world, monkeypatch):
+    from meta_harness.planner import repo_pick
+
+    async def place(goal, issue, repos):
+        raise AssertionError("no model is asked")
+
+    monkeypatch.setattr(repo_pick, "place", place)
+    client, _, jira, _, _ = world
+    goal = _goal(client, repos=[REPO, "davecthomas/ai-api-unified"], start=True)
+    ref = jira.add_key(f"VL-{1_000_000 + uuid.uuid4().int % 10**12}", [goal["label"]])
+    jira.issues[ref].repo = ""
+
+    assert client.post(f"/v1/goals/{goal['id']}/sweep", headers=OPERATOR).json()["held"] == [ref]
 
 
 def test_a_one_repo_goal_holds_a_jira_issue_that_names_another_repo_and_says_which(world):

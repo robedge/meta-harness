@@ -180,6 +180,7 @@ from meta_harness.planner.sweep import (
     swept_goals,
     goal_tracker,
     still_as_read,
+    find_repo,
 )
 from meta_harness.planner.tracker import Tracker, TrackerError, outside_author, parse_ref
 from meta_harness.trackers import jira as jira_tracker
@@ -611,6 +612,14 @@ def create_app(
             issue = found.get(link["ref"]) if taken is None else None
             if issue is not None and not issue.repo and (repo := issue_repo.given(link, goal["repos"])):
                 found[link["ref"]] = dataclasses.replace(issue, repo=repo)
+            elif issue is not None and not issue.repo:
+                # A goal may have Muxxy find the repo of an issue that names none: the plan is then written with
+                # it in place. A failed ask leaves the issue as it is, for the sweep to ask again.
+                try:
+                    if repo := await find_repo(goal, issue, link):
+                        found[link["ref"]] = dataclasses.replace(issue, repo=repo)
+                except planning.PlanError as err:
+                    log.warning("could not find the repo of %s: %s", issue.ref, err, extra={"problem": "outside"})
         # One whose task is already under way is not the plan's to decide: a goal planned again plans the rest.
         # Nor is one removed from the goal, by an operator or by a plan before this one.
         # A goal from before every goal was planned has tasks no plan decided on: its first plan decides on all

@@ -87,6 +87,8 @@ log = logging.getLogger(__name__)
 
 SCHEME = "jira"
 REF = re.compile(r"^jira:(?P<key>[A-Z][A-Z0-9_]+-\d+)$")
+# The goal setting that has Muxxy choose the repo of an issue that names none.
+FIND_REPO = "find_repo"
 PROJECT = re.compile(r"^[A-Z][A-Z0-9_]+$")
 FIELDS = ["summary", "description", "labels", "status", "updated", "reporter", "issuelinks", "parent"]
 PAGE = 100
@@ -1420,6 +1422,12 @@ def takes_assigned(settings: dict[str, Any]) -> bool:
     return settings.get("assigned") == "yes"
 
 
+def finds_repo(settings: dict[str, Any]) -> bool:
+    """Whether a goal with these settings has Muxxy choose, among the goal's repos, the repo of an issue that
+    names none (planner/sweep.py), where it would otherwise wait for a person to name one."""
+    return settings.get(FIND_REPO) == "yes"
+
+
 def check_goal(settings: dict[str, Any], site: dict[str, Any] | None = None) -> list[str]:
     """Why a goal's Jira settings cannot be used; empty when they can. site: Jira's own settings to check the
     project against, the active configuration's when None. A goal names one of the projects listed there; a
@@ -1448,6 +1456,8 @@ def check_goal(settings: dict[str, Any], site: dict[str, Any] | None = None) -> 
             f"parent is an epic of the goal's project, by its ref such as jira:PROJ-12, not {parent!r}: choose "
             "one from the list, or leave it empty"
         )
+    if settings.get(FIND_REPO, "") not in ("", "yes"):
+        reasons.append(f'{FIND_REPO} is "yes" for a goal whose issues Muxxy finds the repo of, else left out')
     if settings.get("assigned", "") not in ("", "yes"):
         reasons.append('assigned is "yes" for a goal that takes the issues assigned to Muxxy, else left out')
     reasons += check_assignee(settings, bool, "a Jira account id, or the display name of one person, on one line")
@@ -1525,6 +1535,13 @@ SPEC = Supported(
             "Take issues assigned to Muxxy",
             kind="switch",
             help="Also work on this project's open issues assigned to Muxxy in Jira.",
+        ),
+        Setting(
+            FIND_REPO,
+            "Let Muxxy find each issue's repository",
+            kind="switch",
+            help="For an issue that names no repository, Muxxy reads it and chooses one of the goal's repositories, "
+            "and the goal's page says why. Off: such an issue waits until you name its repository.",
         ),
         assignee_setting("the people the goal's project's issues can be assigned to"),
         Setting(
