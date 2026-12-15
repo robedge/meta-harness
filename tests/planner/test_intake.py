@@ -554,3 +554,22 @@ def test_no_intake_starts_for_a_goal_that_spent_its_budget_or_has_one_open():
     assert not intake.due({**stranded, "plan_task_id": "t-1"}, approved)
     own = {"version": 2, "created_at": (before + timedelta(minutes=1)).isoformat()}
     assert not intake.due(stranded, own), "an intake whose plan waits for approval is not starting"
+
+
+def test_an_intakes_run_for_the_repos_its_plan_links_to_keeps_them(client, parts, monkeypatch):
+    """The intake's issues name only the goal's repo, and the run that reads the added repos (linked_repos.py)
+    keeps them all the same."""
+    events, tracker, tasks = parts
+    label = _label()
+    goal = _made(client, label)
+    _joins(client, tracker, label)
+    [run] = _planning(tasks, goal)
+    _owner_can_push_to(monkeypatch, OTHER)
+
+    _ends(events, run, [("plan_summarized", {"summary": "Fix.", "gaps": [], "needs_repos": [OTHER]})])
+    _turn_of_plan(client, goal)
+
+    assert _goal(goal["id"])["repos"] == [REPO, OTHER]
+    [again] = [t for t in _planning(tasks, goal) if t["id"] != run["id"]]
+    assert again["external_ref"].endswith(":repos")
+    assert (again["repo"], again["reads"]) == (REPO, [OTHER])

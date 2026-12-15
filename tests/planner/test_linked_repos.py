@@ -2,16 +2,36 @@
 
 """A plan that names repos the goal's code links to adds the ones its owner can push to, then plans again."""
 
+import asyncio
+
 import pytest
 
-from meta_harness import github_user
-from meta_harness.planner import reach
+from meta_harness import db, github_user
+from meta_harness.planner import linked_repos, planning, reach, store, watch
 
 from .test_planner import OPERATOR, migrated, registry  # noqa: F401
 from .test_planning import REPO, _feature, draft, world  # noqa: F401
 
 LINKED = "davecthomas/linked-api"
 READ_ONLY = "davecthomas/read-only"
+EDITED = "davecthomas/edited"
+
+
+@pytest.fixture
+def meanwhile(monkeypatch):
+    """Runs the SQL a test sets on the goal while its plan is collected, after sizing and before the writing pass
+    ends, as a person's change made in the console would land."""
+    change: list[tuple[str, tuple]] = []
+    plain = planning.plain_plan
+
+    async def changed_first(goal_id, *args, **kwargs):
+        for sql, params in change:
+            with db.connect(autocommit=True) as conn:
+                conn.execute(sql, (*params, goal_id))
+        return await plain(goal_id, *args, **kwargs)
+
+    monkeypatch.setattr(planning, "plain_plan", changed_first)
+    return change
 
 
 @pytest.fixture
@@ -80,3 +100,79 @@ def test_a_failed_read_of_the_owners_github_keeps_the_plan_and_adds_nothing(worl
 
     assert after["repos"] == [REPO] and after["plan_task_id"] is None
     assert len(_runs(tasks, goal)) == 1
+
+
+def test_a_sysadmin_goal_takes_no_repos(world, offered):  # noqa: F811
+    client, events, _, tasks = world
+    goal = _feature(client)
+    with db.connect(autocommit=True) as conn:
+        conn.execute("UPDATE planner.goal SET audience = 'sysadmin' WHERE id = %s", (goal["id"],))
+    [task] = _runs(tasks, goal)
+    events.emit("plan_summarized", {"summary": "Store.", "gaps": [], "needs_repos": [LINKED]}, task_id=task["id"])
+
+    def change_with(*args, **fields):
+        raise AssertionError("a sysadmin goal's repos are not changed")
+
+    async def no_issues(goal):
+        return []
+
+    started, after = asyncio.run(
+        linked_repos.take(goal, {"version": 1}, task["id"], tasks, events, change_with, no_issues)
+    )
+
+    assert not started and after["repos"] == [REPO] and after["audience"] == "sysadmin"
+    assert offered == [] and len(_runs(tasks, goal)) == 1
+
+
+def test_a_change_the_store_refuses_keeps_the_saved_plan_and_starts_no_run(world, offered, monkeypatch):  # noqa: F811
+    client, events, _, tasks = world
+    refuse = watch.refuse_change
+
+    def refused(conn, goal_id, fields, who):
+        if "repo_reasons" in fields:
+            raise store.GoalError("the goal changed under the planner")
+        return refuse(conn, goal_id, fields, who)
+
+    monkeypatch.setattr(watch, "refuse_change", refused)
+    goal = _feature(client)
+
+    after = _ended(client, events, tasks, goal, [LINKED])
+
+    assert after["repos"] == [REPO] and after["plan_task_id"] is None
+    assert len(_runs(tasks, goal)) == 1
+    plan = client.get(f"/v1/goals/{goal['id']}/plan", headers=OPERATOR).json()["plan"]
+    assert plan["version"] == 1 and [d["draft_id"] for d in plan["drafts"]] == ["store"]
+
+
+def test_a_goal_paused_while_its_plan_is_collected_keeps_the_repos_and_starts_no_run(world, offered, meanwhile):  # noqa: F811
+    client, events, _, tasks = world
+    goal = _feature(client)
+    meanwhile.append(("UPDATE planner.goal SET status = 'paused' WHERE id = %s", ()))
+
+    after = _ended(client, events, tasks, goal, [LINKED])
+
+    assert after["status"] == "paused" and after["repos"] == [REPO, LINKED]
+    assert after["plan_task_id"] is None and len(_runs(tasks, goal)) == 1
+
+
+def test_a_goal_canceled_while_its_plan_is_collected_takes_no_repos_and_starts_no_run(world, offered, meanwhile):  # noqa: F811
+    client, events, _, tasks = world
+    goal = _feature(client)
+    meanwhile.append(("UPDATE planner.goal SET status = 'canceled' WHERE id = %s", ()))
+
+    after = _ended(client, events, tasks, goal, [LINKED])
+
+    assert after["status"] == "canceled" and after["repos"] == [REPO]
+    assert offered == [] and len(_runs(tasks, goal)) == 1
+
+
+def test_a_repo_edit_made_while_the_plan_is_collected_stands(world, offered, meanwhile):  # noqa: F811
+    client, events, _, tasks = world
+    goal = _feature(client)
+    meanwhile.append(("UPDATE planner.goal SET repos = %s WHERE id = %s", ([REPO, EDITED],)))
+
+    after = _ended(client, events, tasks, goal, [LINKED])
+
+    assert after["repos"] == [REPO, EDITED, LINKED]
+    _, again = _runs(tasks, goal)
+    assert again["external_ref"].endswith(":repos") and again["reads"] == [EDITED, LINKED]

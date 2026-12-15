@@ -1249,15 +1249,21 @@ the goal page shows each picked repo's reason.
 
 **A repo a plan links to** (`planner/linked_repos.py`). A planning run can name repos the goal's code links to,
 in the `needs_repos` field of its last `plan_summarized` event (`plans.latest_needs_repos`). When
-`planning.collect` saves the run's plan, `linked_repos.take` keeps each name the goal lacks that the owner can
-push to: `reach.offered` lists it for the owner with `write` access, matched whatever its case. It drops the
-rest. A sysadmin goal takes none. The kept repos go after the goal's repos through `change_with`, each with the
-reason "A plan found code in <first repo> that links to it." One planning run then starts that revises the saved
-plan, as Plan again does, so it reads the new repos at `/repos/<owner>/<name>` and can write tasks for them. Its
-`external_ref` ends in `:repos`. A run that adds nothing starts no further run, so the goal's repos only grow and
-the chain ends. A paused goal takes the repos and gets no run, as Plan again reads them. The planner logs once a
-failed read of the owner's GitHub connection, a change the store refuses, or a run that cannot start, and the
-saved plan stands. The sweep and a read of the plan's page both collect, so both pass `change_with`.
+`planning.collect` saves the run's plan, `linked_repos.take` reads the goal again from the store: sizing and the
+writing pass ran since the goal was read, and a person may have changed it meanwhile. So an edit to the goal's
+repos made then stands. A met or canceled goal takes nothing. `take` keeps each name the goal lacks that the
+owner can push to: `reach.offered` lists it for the owner with `write` access, matched whatever its case. It
+drops the rest. A sysadmin goal takes none. The kept repos go after the goal's repos through `change_with`, each
+with the reason "A plan found code in <first repo> that links to it." One planning run then starts that revises
+the saved plan, as Plan again does, so it reads the new repos at `/repos/<owner>/<name>` and can write tasks for
+them. Its `external_ref` ends in `:repos`, which `planning_spend` counts as the planner's own. On a watching
+goal's open intake, the run keeps the added repos, though the intake's issues name only the goal's own. A run
+that adds nothing starts no further run, so the goal's repos only grow and the chain ends. A goal whose plan is
+not being made, such as a paused one, takes the repos and gets no run, as Plan again reads them. `take` returns
+the goal it read, so the steps of `collect` after it start their runs with the added repos. The planner logs once
+a failed read of the owner's GitHub connection, a change the store refuses, or a run that cannot start, and the
+saved plan stands. The sweep and a read of the plan's page both collect, so both pass `change_with`. No planning
+run starts for a met or canceled goal, whoever asks: `planning.start` refuses it.
 
 **An issue whose code is in another repo** (`planner/issue_repo.py`). A goal's repos can be wrong for one of its
 issues: New goal fills in the last goal's repos, and a Jira issue that names no repo takes the goal's one repo

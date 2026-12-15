@@ -462,13 +462,17 @@ async def start(
     once recorded as its owner's, and no limit counted it. Whoever asked, no run starts for a goal that has
     started more planning runs in the last hour than any goal should (planning_spend.runaway). later: the run
     plans the goal's later work (later_work.start), which starts the count of what planning spends unasked again.
+    No run starts for a met or canceled goal, so a caller passes the goal as it read it last.
 
     Raises:
         PlanError: The task could not be started, or no planning run may start for the goal now.
     """
+    if goal.get("status") in goal_changes.CLOSED:
+        raise PlanError(f"the goal is {goal['status']}, so no planning run starts for it")
     config = settings()
-    if goal.get("intake_at") and issues:
+    if goal.get("intake_at") and issues and not str(external_ref or "").endswith(":repos"):
         # A watching goal's intake works in the repos its new issues name, not in every repo it took in (intake.py).
+        # The run that reads the repos a plan linked to (linked_repos.take) keeps them: no issue names them.
         goal = {**goal, "repos": intake_repos(goal["repos"], issues)}
     if why := await asyncio.to_thread(planning_spend.runaway, goal["id"], tasks):
         log.error("goal %s: no planning run was started: %s", goal["id"], why, extra={"problem": "defect"})
@@ -821,13 +825,12 @@ async def _collect(
     if plan is None:
         return None
     emit_saved(events, plan, "planner")
-    if (
-        change_with is not None
-        and issues_of is not None
-        and await linked_repos.take(goal, plan, task_id, tasks, events, change_with, issues_of)
-    ):
-        # The run that reads the new repos revises this plan, and takes in any change that waits too.
-        return plan
+    if change_with is not None and issues_of is not None:
+        # Every step after this one works from the goal take read again, with any repos it added.
+        started, goal = await linked_repos.take(goal, plan, task_id, tasks, events, change_with, issues_of)
+        if started:
+            # The run that reads the new repos revises this plan, and takes in any change that waits too.
+            return plan
     if issues_of is not None and await revise_for_waiting(goal, plan, tasks, events, issues_of):
         return plan
     if stopped and issues_of is not None and not _CONTINUES.search(str(task.get("external_ref") or "")):

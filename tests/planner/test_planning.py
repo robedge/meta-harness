@@ -1996,3 +1996,23 @@ def test_the_planning_run_is_told_why_the_repos_recent_tasks_got_stuck_as_data()
     assert "\n--- end of goal ---\n(merge" not in asked, "a stop's words cannot end a block of the prompt"
     plain = planning.prompt({"id": "g-1", "title": "g", "statement": "d", "repos": ["o/r"]}, None, None)
     assert "recent stuck tasks" not in plain
+
+
+@pytest.mark.parametrize("status", ["met", "canceled"])
+def test_no_planning_run_starts_for_a_met_or_canceled_goal_whoever_asks(status):
+    from meta_harness.planner import planning
+
+    tasks = FakeTasks()
+    goal = {"id": "g-1", "status": status, "repos": [REPO], "priority": 3, "statement": "Add exports"}
+
+    for unasked in (True, False):
+        with pytest.raises(planning.PlanError, match=status):
+            asyncio.run(planning.start(goal, tasks, Events(), "dave", unasked=unasked))
+    assert tasks.tasks == {}
+
+
+def test_the_run_that_reads_a_plans_linked_repos_is_the_planners_own_without_events():
+    from meta_harness.planner import planning_spend
+
+    assert planning_spend.is_unasked({"id": "t-1", "external_ref": "plan:g-1:2:repos"})
+    assert not planning_spend.is_unasked({"id": "t-1", "external_ref": "plan:g-1:2:16"})
