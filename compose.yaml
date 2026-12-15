@@ -1,5 +1,7 @@
 # Local Postgres for the meta-harness control plane. `make up` starts it with the
 # Temporal dev server; Cloud SQL for PostgreSQL takes its place in the cloud.
+# `mh local` starts both services here, so a machine that runs Muxxy on its own
+# needs no Temporal CLI.
 name: meta-harness
 
 services:
@@ -19,5 +21,25 @@ services:
       timeout: 3s
       retries: 30
 
+  # The Temporal dev server, for `mh local` only: one process that keeps its workflows in a file on its volume,
+  # so they are there after a restart. It listens on this machine alone. It runs as root so it can write that
+  # volume, which Docker makes as root's.
+  temporal:
+    image: temporalio/temporal:1.5.1@sha256:597a5dbbcc6e7716b326dde4a51622d5ea0879eb0cf06ff8a94381361d0a987d
+    user: "0:0"
+    command:
+      ["server", "start-dev", "--ip", "0.0.0.0", "--port", "7233", "--headless", "--log-level", "warn",
+       "--db-filename", "/data/temporal.db"]
+    ports:
+      - "127.0.0.1:${MH_TEMPORAL_PORT:-7233}:7233"
+    volumes:
+      - temporal:/data
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "127.0.0.1:7233"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
 volumes:
   postgres:
+  temporal:

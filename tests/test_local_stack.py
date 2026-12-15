@@ -35,9 +35,9 @@ FAKE_DOCKER = """#!/bin/sh
 echo "$@" >> "$FAKE_DOCKER_LOG"
 case "$1 $2" in
   "info ") exit "${FAKE_DOCKER_DOWN:-0}" ;;
-  "compose ps") [ -f "$FAKE_DOCKER_STATE" ] && echo abc123; exit 0 ;;
-  "inspect --format") cat "$FAKE_DOCKER_STATE"; exit 0 ;;
-  "compose up") echo true > "$FAKE_DOCKER_STATE"; exit 0 ;;
+  "compose ps") [ -f "$FAKE_DOCKER_STATE.$5" ] && echo "$5"; exit 0 ;;
+  "inspect --format") cat "$FAKE_DOCKER_STATE.$4"; exit 0 ;;
+  "compose up") echo true > "$FAKE_DOCKER_STATE.$5"; exit 0 ;;
 esac
 """
 
@@ -66,7 +66,7 @@ def test_the_first_launch_makes_the_container_and_a_later_one_starts_it_when_it_
     assert "made the Postgres container and started it" in capsys.readouterr().out
     assert stack.env["MH_DATABASE_URL"].endswith(":5444/mh")
 
-    state.write_text("false\n")
+    tmp_path.joinpath("state.postgres").write_text("false\n")
     local_stack.start_postgres(local_stack.Stack({k: v for k, v in stack.env.items() if k != "MH_DATABASE_URL"}))
     assert "started the Postgres container" in capsys.readouterr().out
 
@@ -94,3 +94,39 @@ def test_a_database_the_person_names_is_used_and_docker_is_left_alone(tmp_path, 
     local_stack.start_postgres(stack)
 
     assert not log.exists() and stack.env["MH_DATABASE_URL"] == "postgresql://me@db.example/mine"
+
+
+def test_temporal_runs_in_a_container_made_once_and_started_when_it_is_stopped(tmp_path, monkeypatch, capsys):
+    stack, _, log = docker(tmp_path, monkeypatch)
+    stack.env["TEMPORAL_ADDRESS"] = "localhost:1"
+    monkeypatch.setattr(local_stack, "listening", lambda port: False)
+
+    local_stack.start_temporal(stack)
+    assert "made the Temporal container and started it, on port 1" in capsys.readouterr().out
+
+    tmp_path.joinpath("state.temporal").write_text("false\n")
+    local_stack.start_temporal(stack)
+    assert "started the Temporal container" in capsys.readouterr().out
+    assert log.read_text().count("compose up --detach --wait temporal") == 2
+    assert not stack.children, "no Temporal program is started beside the container"
+
+
+def test_a_temporal_server_of_the_persons_own_is_used_as_it_is(tmp_path, monkeypatch, capsys):
+    stack, _, log = docker(tmp_path, monkeypatch)
+    stack.env["TEMPORAL_ADDRESS"] = "localhost:7233"
+    monkeypatch.setattr(local_stack, "listening", lambda port: True)
+
+    local_stack.start_temporal(stack)
+
+    assert "using the Temporal server already on localhost:7233" in capsys.readouterr().out
+    assert "compose up" not in log.read_text()
+
+
+def test_the_compose_file_holds_both_containers_and_temporal_listens_on_this_machine_alone():
+    import yaml
+
+    held = yaml.safe_load((local_stack.REPO_ROOT / "compose.yaml").read_text())
+
+    assert {"postgres", "temporal"} <= set(held["services"])
+    assert held["services"]["temporal"]["ports"] == ["127.0.0.1:${MH_TEMPORAL_PORT:-7233}:7233"]
+    assert "@sha256:" in held["services"]["temporal"]["image"]

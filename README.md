@@ -463,8 +463,8 @@ uv run mh local           # the database, Temporal, every service, a worker and 
 ```
 
 It finds Claude Code, Codex and Cursor on your machine and runs tasks and model calls on the ones that are signed
-in. It needs Docker, the Temporal CLI and Node. The first launch makes a Postgres container, and every later
-launch starts it when it is not running. Configuration, AI models shows each tool's state.
+in. It needs Docker and Node. The first launch makes two containers, Postgres and Temporal, and every later
+launch starts one that is not running. Configuration, AI models shows each tool's state.
 
 Open http://127.0.0.1:8300. Locally, the console signs you in as
 `MH_CONSOLE_DEV_IDENTITY` from `.env`. Create a goal from **New goal**, or from the

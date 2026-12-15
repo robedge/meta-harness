@@ -1,11 +1,11 @@
 """Muxxy on one machine, from one command: `mh local`.
 
-It starts what the services need (Postgres, in a Docker container it makes on the first launch and starts on
-every later one, and the Temporal dev server), applies the migrations, builds the
+It starts what the services need (Postgres and the Temporal dev server, each in a Docker container it makes on
+the first launch and starts on every later one), applies the migrations, builds the
 console when it has no build, then starts the five services and one worker, and stays in the foreground until
 Ctrl-C, which stops what it started. Runs and model calls go to the coding tools installed on this machine
 (local_clis/), signed in as the person at it, so nothing here needs a model provider's key. The
-Postgres container and its data stay when the command stops.
+two containers and their data stay when the command stops.
 
 Every setting it gives the services is a default: one already in the environment, or in the repo's `.env`,
 wins. A Postgres the person names with MH_DATABASE_URL is used as it is and never started or stopped here.
@@ -196,11 +196,11 @@ def _docker() -> str | None:
     return docker if done.returncode == 0 else None
 
 
-def container_state(docker: str, env: dict[str, str]) -> str:
-    """The Postgres container of compose.yaml: `none` before the first launch has made it, else `running` or
+def container_state(docker: str, env: dict[str, str], service: str) -> str:
+    """One of compose.yaml's containers: `none` before the first launch has made it, else `running` or
     `stopped`."""
     listed = subprocess.run(  # noqa: S603
-        [docker, "compose", "ps", "--all", "--quiet", "postgres"],
+        [docker, "compose", "ps", "--all", "--quiet", service],
         cwd=REPO_ROOT,
         env=env,
         capture_output=True,
@@ -216,23 +216,23 @@ def container_state(docker: str, env: dict[str, str]) -> str:
     return "running" if running.stdout.strip() == "true" else "stopped"
 
 
-def start_container(docker: str, stack: Stack) -> None:
-    """Makes the Postgres container on the first launch, and starts it on a later one when it is not running.
-    Either way it waits until the database takes connections. The container and its data stay when this command
-    stops, so the next launch finds them.
+def start_container(docker: str, stack: Stack, service: str, label: str, port: int) -> None:
+    """Makes one of compose.yaml's containers on the first launch, and starts it on a later one when it is not
+    running. Either way it waits until the container is healthy. The container and its data stay when this
+    command stops, so the next launch finds them.
 
     Raises:
         CannotStart: Docker could not make or start it.
     """
-    before = container_state(docker, stack.env)
+    before = container_state(docker, stack.env, service)
     # One command covers each case: it makes the container, starts a stopped one and leaves a running one.
-    _run([docker, "compose", "up", "--detach", "--wait", "postgres"], stack.env, "start the Postgres container")
+    _run([docker, "compose", "up", "--detach", "--wait", service], stack.env, f"start the {label} container")
     said = {
-        "none": "made the Postgres container and started it",
-        "stopped": "started the Postgres container",
-        "running": "the Postgres container is already running",
+        "none": f"made the {label} container and started it",
+        "stopped": f"started the {label} container",
+        "running": f"the {label} container is already running",
     }[before]
-    _say(f"{said}, on port {POSTGRES_PORT}")
+    _say(f"{said}, on port {port}")
 
 
 def start_postgres(stack: Stack) -> None:
@@ -248,7 +248,7 @@ def start_postgres(stack: Stack) -> None:
     docker = _docker()
     if docker:
         stack.env["MH_DATABASE_URL"] = f"postgresql://mh:mh@{HOST}:{POSTGRES_PORT}/mh"
-        start_container(docker, stack)
+        start_container(docker, stack, "postgres", "Postgres", POSTGRES_PORT)
         return
     pg_ctl, initdb = program("pg_ctl", POSTGRES_DIRS), program("initdb", POSTGRES_DIRS)
     # Postgres refuses to run as root.
@@ -274,22 +274,32 @@ def start_postgres(stack: Stack) -> None:
 
 
 def start_temporal(stack: Stack) -> None:
-    """Starts the Temporal dev server, which keeps its workflows in stack/temporal.db from one start to the next.
+    """Gives the services a Temporal server: one already on the address, else a Docker container this command
+    makes once and starts on every launch, else, on a machine without Docker, the `temporal` program's dev
+    server. Each keeps its workflows from one start to the next.
 
     Raises:
-        CannotStart: The `temporal` program is not installed, or the server did not start.
+        CannotStart: The machine has neither, or the server did not start.
     """
     address = stack.env["TEMPORAL_ADDRESS"]
     port = int(address.rpartition(":")[2] or TEMPORAL_PORT)
-    if listening(port):
+    docker = _docker()
+    state = container_state(docker, stack.env, "temporal") if docker else "none"
+    # A server on the port that is not the container is the person's own, and is used as it is.
+    if listening(port) and state != "running":
         _say(f"using the Temporal server already on {address}")
+        return
+    if docker:
+        stack.env.setdefault("MH_TEMPORAL_PORT", str(port))
+        start_container(docker, stack, "temporal", "Temporal", port)
         return
     temporal = program("temporal")
     if not temporal:
+        if program("docker"):
+            raise CannotStart("Docker is installed and not running.", "Start Docker, then run mh local again.")
         raise CannotStart(
-            "The temporal program is not installed.",
-            "Install it (on a Mac: brew install temporal; elsewhere: see docs.temporal.io/cli), then run mh local "
-            "again.",
+            "This machine has no Docker for Muxxy to run Temporal in.",
+            "Install Docker and start it, then run mh local again.",
         )
     argv = [temporal, "server", "start-dev", "--port", str(port), "--headless", "--log-level", "warn"]
     child = stack.start("temporal", [*argv, "--db-filename", str(STACK / "temporal.db")])
