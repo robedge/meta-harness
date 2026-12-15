@@ -222,7 +222,9 @@ async def _ask_tool(
     cost = "0"
     used = [use for p in (system, prompt) if isinstance(p, prompts.Prompt) for use in p.uses]
     spend.record(work, purpose, cost, model, used)
-    return Answer(data=result["data"], model=model, usd=cost, raw={"data": result["data"], "usd_cost": cost})
+    # What a caller reads of the gateway's answer: an answer that passed its schema is a finished one.
+    raw = {"data": result["data"], "usd_cost": cost, "finish_reason": "complete", "model": model}
+    return Answer(data=result["data"], model=model, usd=cost, raw=raw)
 
 
 def _text(given: str | prompts.Prompt) -> str:

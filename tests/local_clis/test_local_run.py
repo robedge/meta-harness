@@ -203,6 +203,8 @@ async def test_ai_ask_goes_to_the_tool_and_records_no_cost(fakes, monkeypatch):
     answer = await ai.ask(Work.for_deployment("a test"), "size", "cli-claude:m-1", "s", "p", SCHEMA, max_tokens=100)
 
     assert answer.data == {"size": "large"} and answer.usd == "0"
+    # Each feature reads the gateway's fields from the raw answer, and takes one that did not finish as a failure.
+    assert answer.raw["finish_reason"] == "complete" and answer.raw["usd_cost"] == "0"
     assert recorded == [("size", "0", "cli-claude:m-1")]
 
 
